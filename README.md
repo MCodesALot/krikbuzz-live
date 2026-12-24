@@ -1,7 +1,6 @@
 # Krikbuzz Live
 
-A mobile-first, real-time, AI-powered cricket match centre
-built for the India AI Open challenge.
+A mobile-first, real-time, AI-powered cricket match centre built for the India AI Open challenge.
 
 ## Technology Stack
 
@@ -49,7 +48,7 @@ python -c "import secrets; print(secrets.token_hex(32))"
 python -m alembic upgrade head
 ```
 
-10. Verify that Row Level Security (RLS) is enabled on the users table in Supabase.
+10. Verify that Row Level Security (RLS) is enabled on the `users`, `matches` and `balls` tables in Supabase.
 
 Never commit the `.env` file, database credentials, JWT secrets or API keys to version control.
 
@@ -58,12 +57,18 @@ Never commit the `.env` file, database credentials, JWT secrets or API keys to v
 From the backend directory with the virtual environment active:
 
 ```cmd
-python -m uvicorn app.main:app --reload
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 Backend: http://127.0.0.1:8000
 
 API documentation: http://127.0.0.1:8000/docs
+
+The demo match is automatically initialized when the backend starts. If the match already exists, its previous state is preserved.
+
+The continuous cricket simulator starts automatically and generates deliveries at a configured interval of 2.5 seconds.
+
+Run only one backend worker at this stage to avoid multiple independent simulators.
 
 ### Frontend
 
@@ -77,6 +82,8 @@ npm run dev
 
 Frontend: http://localhost:5173
 
+The frontend currently provides the application foundation and backend connectivity verification. The complete match dashboard will be implemented in a later phase.
+
 ## API Endpoints
 
 ### Implemented Endpoints
@@ -87,6 +94,9 @@ Frontend: http://localhost:5173
 | POST | `/api/auth/signup` | Public | Register a fan account |
 | POST | `/api/auth/login` | Public | Authenticate and receive a JWT |
 | GET | `/api/auth/me` | Bearer token | Retrieve authenticated user details |
+| GET | `/api/matches` | Public | Retrieve available matches and current scores |
+| GET | `/api/matches/{id}/balls?since=0` | Public | Retrieve historical deliveries after a sequence number |
+| POST | `/api/matches/{id}/simulate` | Admin only | Manually generate and persist a delivery |
 
 Interactive API documentation is available at `/docs`.
 
@@ -109,18 +119,18 @@ Passwords are securely hashed using Argon2 before being stored in the database. 
 | Role | Permissions |
 |---|---|
 | Fan | Standard authenticated user access |
-| Admin | Standard access and permission to access admin-protected operations |
+| Admin | Standard access and permission to manually simulate deliveries |
 
 All publicly registered users receive the fan role by default. Users cannot assign themselves administrator privileges during registration.
 
-Admin-protected match simulation will be implemented in a later phase.
+Administrative operations are protected through server-side role-based authorization.
 
 ## Admin Account Setup
 
 To provision an administrator:
 
 1. Register a separate account using the signup endpoint and a strong, unique password.
-2. Open the users table in the Supabase dashboard.
+2. Open the `users` table in the Supabase dashboard.
 3. Locate the designated administrator account.
 4. Change its role from `fan` to `admin`.
 5. Save the changes and log in using the administrator credentials.
@@ -128,6 +138,119 @@ To provision an administrator:
 Admin privileges are enforced on the backend using the user's current database role.
 
 Administrator credentials must not be committed to version control.
+
+## Cricket Match Simulator
+
+Krikbuzz Live includes a continuously running T20 cricket simulator featuring Bengaluru and Mumbai.
+
+The demo match uses the permanent match ID `demo`.
+
+### Simulator Features
+
+- Automatic delivery generation at a configured interval of 2.5 seconds.
+- Two innings of up to 20 overs each.
+- Runs, wickets, wides and no-balls.
+- Weighted random selection of delivery outcomes.
+- Deterministic cricket scoring logic.
+- Correct legal-ball counting and cricket over notation.
+- Current and required run rate calculations.
+- Automatic innings transitions and target calculation.
+- Successful chases, wins, losses and ties.
+- Continuous match cycling without resetting sequence numbers.
+- Persistent match state and delivery history in PostgreSQL.
+- Admin-only manual delivery generation.
+- PostgreSQL row-level locking for concurrent delivery generation.
+- Transactional updates to match state and delivery history.
+
+### Cricket Rules
+
+The simulator follows a simplified T20 cricket format:
+
+- Each innings consists of a maximum of 20 overs or 10 wickets.
+- Each over consists of six legal deliveries.
+- Wides and no-balls add one extra run without increasing the legal-ball count.
+- The second innings target is the first innings score plus one run.
+- A successful run chase immediately completes the match.
+- Equal scores at the end of the second innings result in a tie.
+- A completed match automatically starts a new cycle on the next simulated delivery.
+
+Advanced cricket rules such as free hits, individual player statistics, complex dismissals and super overs are outside the current implementation scope.
+
+### Match Persistence and Sequence Numbers
+
+Every delivery is assigned a unique, increasing sequence number within its match.
+
+The `cycle_id` identifies individual match cycles, while the sequence number continues increasing across innings transitions, completed matches and server restarts.
+
+Match state and delivery records are committed together in a database transaction to maintain consistency.
+
+### Ball History Retrieval
+
+The ball history endpoint returns all deliveries with sequence numbers greater than `since`, ordered in ascending sequence order.
+
+Example:
+
+```text
+GET /api/matches/demo/balls?since=100
+```
+
+This retrieves all stored deliveries after sequence number 100.
+
+Example response structure:
+
+```json
+{
+  "balls": [
+    {
+      "type": "ball",
+      "match_id": "demo",
+      "seq": 101,
+      "cycle_id": 1,
+      "innings": 1,
+      "over": 17,
+      "ball_number": 2,
+      "batting_team": "Bengaluru",
+      "runs": 4,
+      "extras": 0,
+      "extra_type": "none",
+      "is_wicket": false,
+      "is_legal": true,
+      "total_runs": 120,
+      "total_wickets": 3,
+      "legal_balls": 98,
+      "overs": "16.2",
+      "run_rate": 7.35,
+      "commentary": null,
+      "created_at": "2026-12-25T00:00:00Z"
+    }
+  ]
+}
+```
+
+The values above are illustrative.
+
+Sequence-based retrieval provides the foundation for recovering missed deliveries during WebSocket reconnections.
+
+### Simulator Verification
+
+| Metric | Observed Result |
+|---|---|
+| Configured delivery interval | 2.5 seconds |
+| Average measured interval | 2.51 seconds |
+| Maximum measured interval | 2.52 seconds |
+| Intervals within 3 seconds | 9/9 |
+| Concurrent delivery requests tested | 5 |
+| Unique consecutive sequences | Verified |
+| Server restart persistence | Verified |
+| Automatic match cycling | Verified |
+| Manual delivery persistence | Verified |
+| Admin-only simulation | Verified |
+
+Interval measurements were collected locally across nine consecutive delivery intervals.
+
+During restart verification, the match sequence remained at 849 while the server was stopped and subsequently increased to 1137 after restarting.
+
+Production performance and WebSocket delivery latency are not yet verified.
 
 ## Testing
 
@@ -139,7 +262,13 @@ From the backend folder with the virtual environment active and the environment 
 python -m pytest -v
 ```
 
-Automated authentication tests use an isolated in-memory SQLite database to avoid modifying actual Supabase user accounts.
+Automated authentication and match API tests use an isolated in-memory SQLite database to avoid modifying actual Supabase data.
+
+Cricket engine tests use predetermined delivery outcomes to verify scoring logic, innings transitions, match completion and sequence preservation.
+
+The continuous simulator is disabled during automated API testing to ensure predictable and isolated test execution.
+
+PostgreSQL-specific concurrency and persistence behaviour are verified separately through manual integration tests.
 
 ### Frontend Build
 
@@ -160,11 +289,17 @@ npm run build
 | JWT validation | 1 | 1 |
 | Role-based authorization | 2 | 2 |
 | Health endpoint | 1 | 1 |
-| **Total** | **14** | **14** |
+| Cricket engine | 25 | 25 |
+| Match APIs and admin simulation | 11 | 11 |
+| **Total** | **50** | **50** |
 
-Latest test execution time: 2.47 seconds.
+Latest test execution:
 
-Additional manual verification:
+```text
+50 passed, 1 warning in 2.15s
+```
+
+### Manual Integration Verification
 
 - PostgreSQL connection and database migrations: Passed
 - User registration and database persistence: Passed
@@ -173,8 +308,22 @@ Additional manual verification:
 - Fan and admin authorization: Passed
 - Row Level Security verification: Passed
 - Production frontend build: Passed
+- Cricket scoring and legal-ball counting: Passed
+- Persistent match and delivery records: Passed
+- Concurrent delivery generation: Passed
+- Automatic innings and match transitions: Passed
+- Simulator shutdown and restart persistence: Passed
+- Local delivery interval verification: Passed
+- Match API response validation: Passed
+- Sequence-based history filtering and ordering: Passed
+- Invalid sequence and nonexistent match handling: Passed
+- Admin-only manual simulation: Passed
 
-Known issue: A non-blocking Starlette TestClient deprecation warning related to httpx.
+### Known Testing Issue
+
+A non-blocking Starlette TestClient deprecation warning related to `httpx` is present.
+
+All 50 automated tests pass despite this warning.
 
 ## Feature Status
 
@@ -201,10 +350,20 @@ Known issue: A non-blocking Starlette TestClient deprecation warning related to 
 
 ### Cricket and Real-Time Features
 
-- [ ] Cricket scoring engine
-- [ ] Continuous match simulator
-- [ ] Persistent ball-by-ball events
-- [ ] Live scoreboard
+- [x] Match and ball database models
+- [x] Cricket scoring engine
+- [x] Continuous match simulator
+- [x] Persistent ball-by-ball events
+- [x] Legal-ball counting and run rate calculations
+- [x] Automatic innings transitions
+- [x] Match completion and continuous cycling
+- [x] Persistent sequence numbers
+- [x] Concurrent delivery generation protection
+- [x] Match scoreboard API
+- [x] Sequence-based ball history API
+- [x] Admin-only simulation endpoint
+- [x] Automated cricket engine and match API tests
+- [ ] Live scoreboard frontend
 - [ ] WebSocket broadcasting
 - [ ] WebSocket reconnection and missed-event replay
 - [ ] Predictions and leaderboard
@@ -231,9 +390,26 @@ Known issue: A non-blocking Starlette TestClient deprecation warning related to 
 - JWT signatures and expiration times are validated on the server.
 - Public registration cannot assign administrator privileges.
 - User roles are retrieved from the database for authorization.
+- Manual match simulation requires administrator privileges.
 - Duplicate email addresses are prevented through database constraints.
-- Row Level Security is enabled on the users table.
-- Automated tests use an isolated database.
+- Duplicate delivery sequences are prevented through database constraints.
+- PostgreSQL row-level locking protects concurrent match updates.
+- Match state and delivery records are committed together in a transaction.
+- Row Level Security is enabled on the `users`, `matches` and `balls` tables.
+- Database access is performed through the backend, which enforces authentication and authorization independently of RLS.
+- API inputs are validated using Pydantic and FastAPI.
+- Automated API tests use an isolated database.
+
+## Current Limitations
+
+- The simulator uses simplified T20 cricket rules.
+- Only the continuously running demo match is automatically initialized.
+- The simulator currently assumes a single application worker. Multi-instance coordination is not yet implemented.
+- Ball history retrieval returns all deliveries after the requested sequence number. Large historical responses may become expensive as the database grows.
+- Automatic and manual deliveries are persisted but are not yet broadcast through WebSockets.
+- Production scalability and real-time delivery latency have not yet been verified.
+- Predictions, leaderboard, fan chat and AI integration are pending.
+- The complete frontend match dashboard and production deployment are pending.
 
 ## AI Usage
 
@@ -241,7 +417,9 @@ AI tools are used to assist with project planning, implementation, debugging, te
 
 AI-assisted code is reviewed and verified through manual integration tests and automated tests.
 
-Core cricket scoring, prediction scoring and authorization are designed to use deterministic logic rather than LLM-generated decisions.
+Core cricket scoring and authorization use deterministic logic rather than LLM-generated decisions. Prediction scoring will follow the same approach.
+
+AI will be used for language-based features such as commentary, chat moderation and grounded match Q&A rather than authoritative cricket calculations.
 
 Detailed AI contributions and verification activities are documented in the AI Usage Log.
 

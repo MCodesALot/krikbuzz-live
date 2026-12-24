@@ -14,6 +14,9 @@ testing and documentation.
 | 24 Dec | ChatGPT | Database setup | SQLAlchemy configuration, connection troubleshooting, user model and Alembic migration assistance | Verified PostgreSQL connection, migration, table structure and RLS |
 | 24 Dec | ChatGPT | Authentication and authorization | Argon2 hashing, JWT, signup, login and role-based access implementation | Verified registration, login, token validation and fan/admin permissions through Swagger |
 | 24 Dec | ChatGPT | Automated testing | Pytest test cases and isolated SQLite test database | Executed complete test suite: 14 passed, 1 non-blocking warning |
+| 24–25 Dec | ChatGPT | Cricket engine and simulator | Assisted with data models, scoring logic, concurrency and simulator lifecycle | Verified scoring, match transitions, restart persistence and 2.51s average delivery interval |
+| 25 Dec | ChatGPT | Match APIs | Assisted with response schemas, history retrieval and admin simulation endpoint | Verified API responses, sequence filtering, permissions and database persistence |
+| 25 Dec | ChatGPT | Automated testing and documentation | Assisted with cricket engine tests, API tests and architecture documentation | Executed full test suite: 50 passed, 1 warning |
 
 ## AI Judgment
 

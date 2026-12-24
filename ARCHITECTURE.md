@@ -124,3 +124,79 @@ Current result: 14 automated tests passed.
 - 14 passing automated backend tests.
 
 Cricket simulation, WebSocket broadcasting, predictions, chat, AI features and the complete match dashboard remain planned.
+
+## Cricket Simulation Architecture
+
+```mermaid
+flowchart TD
+    A[Automatic Simulator] --> C[Match Service]
+    B[Admin Simulation API] --> C
+    C --> D[PostgreSQL Row Lock]
+    D --> E[Deterministic Cricket Engine]
+    E --> F[Update Match State]
+    E --> G[Create Ball Record]
+    F --> H[Database Transaction]
+    G --> H
+    H --> I[PostgreSQL]
+    I --> J[Match and History APIs]
+```
+
+### Data Model
+
+#### Matches
+
+Stores the current authoritative match state:
+
+- id: Primary key
+- team_a, team_b
+- total_overs
+- cycle_id
+- innings
+- runs, wickets, legal_balls
+- first innings statistics
+- target
+- last_seq
+- status, result
+- created_at, updated_at
+
+#### Balls
+
+Stores individual delivery events:
+
+- id: Primary key
+- match_id: Foreign key referencing matches
+- seq: Monotonically increasing delivery sequence
+- cycle_id, innings
+- over, ball_number
+- batting_team
+- runs, extras, extra_type
+- is_wicket, is_legal
+- total_runs, total_wickets, legal_balls
+- commentary
+- created_at
+
+A unique constraint on match_id and seq prevents duplicate
+delivery sequences.
+
+### Design Decisions and Trade-offs
+
+- Randomness selects delivery outcomes, but deterministic
+  Python logic calculates all cricket statistics.
+- PostgreSQL row-level locking serializes concurrent
+  updates to the same match.
+- Match state and delivery records are committed together
+  in a database transaction.
+- Illegal deliveries increase the event sequence without
+  increasing the legal-ball count.
+- Match cycles reset the scoreboard but preserve sequence
+  numbers and historical deliveries.
+- Synchronous database operations run outside the
+  asynchronous simulator event loop.
+- The simulator currently assumes a single application
+  worker. Multiple workers require coordination.
+- Cricket rules are simplified: wides and no-balls add
+  one extra run, without free-hit or complex dismissal rules.
+- Unbounded historical retrieval satisfies the required
+  API contract but may become expensive as history grows.
+- WebSocket broadcasting and reconnect recovery will be
+  implemented in the next phase.

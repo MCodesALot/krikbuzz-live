@@ -5,7 +5,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.main import app
+from app.main import create_app
 from app.database import Base, get_db
 from app.models.user import User
 from app.dependencies import require_admin
@@ -16,6 +16,7 @@ from app.services.security import (
     decode_access_token,
 )
 
+app = create_app(enable_simulator=False)
 
 @pytest.fixture
 def client():
