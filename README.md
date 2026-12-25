@@ -11,7 +11,7 @@ A mobile-first, real-time, AI-powered cricket match centre built for the India A
 - **Database migrations:** Alembic
 - **Authentication:** JWT (PyJWT) and Argon2 (pwdlib)
 - **Testing:** Pytest, FastAPI TestClient and SQLite
-- **Real-time communication:** WebSockets (planned)
+- **Real-time communication:** WebSockets (FastAPI, native WebSocket protocol)
 - **AI:** Commentary, moderation and match Q&A (planned)
 
 ## Local Setup (Windows CMD)
@@ -96,7 +96,8 @@ The frontend currently provides the application foundation and backend connectiv
 | GET | `/api/auth/me` | Bearer token | Retrieve authenticated user details |
 | GET | `/api/matches` | Public | Retrieve available matches and current scores |
 | GET | `/api/matches/{id}/balls?since=0` | Public | Retrieve historical deliveries after a sequence number |
-| POST | `/api/matches/{id}/simulate` | Admin only | Manually generate and persist a delivery |
+| POST | `/api/matches/{id}/simulate` | Admin only | Manually generate, persist and broadcast a delivery |
+| WS | `/ws?matchId=demo&since=0` | Public | Replay missed deliveries and stream live events |
 
 Interactive API documentation is available at `/docs`.
 
@@ -250,7 +251,74 @@ Interval measurements were collected locally across nine consecutive delivery in
 
 During restart verification, the match sequence remained at 849 while the server was stopped and subsequently increased to 1137 after restarting.
 
-Production performance and WebSocket delivery latency are not yet verified.
+Production performance has not yet been verified. Local WebSocket latency results are documented below.
+
+## Real-Time WebSocket Streaming
+
+Connect to the local backend using:
+
+```text
+ws://127.0.0.1:8000/ws?matchId=demo&since=0
+```
+
+Both automatic and admin-generated deliveries are persisted before being broadcast. Each client receives ordered ball events with strictly increasing sequence numbers. The shared asynchronous delivery lock coordinates automatic and manual generation, while synchronous database work runs outside the event loop.
+
+### Reconnection and Replay
+
+Clients retain their last received sequence and pass it as `since` when reconnecting. The server registers the client before reading the latest persisted sequence (watermark), buffers incoming live events, and retrieves historical deliveries up to that watermark in batches of 200. It then continues streaming buffered and new live events, discarding duplicate sequences. Unexpected sequence gaps or queue overflow cause the connection to close so the client can reconnect and recover from history.
+
+Each client has an independent queue bounded to 256 events and a five-second send timeout. This isolates slow clients and limits per-connection queue memory.
+
+Live ball events include an additional `generated_at` timestamp from the backend, used for latency measurement. Historical ball responses retain their database `created_at` timestamp and do not include this live-only metadata.
+
+### Local Performance Test Results
+
+A controlled local test used 50 simultaneous WebSocket clients and 10 consecutive deliveries per client.
+
+| Metric | Observed result |
+|---|---:|
+| Concurrent clients | 50 |
+| Expected event receptions | 500 |
+| Actual event receptions | 500 |
+| Delivery success rate | 100% |
+| Average latency | 328.31 ms |
+| Median latency | 325.06 ms |
+| P95 latency | 368.70 ms |
+| Maximum latency | 385.15 ms |
+| Receptions within one second | 500/500 |
+| Missing deliveries | 0 |
+| Duplicate deliveries | 0 |
+| Out-of-order deliveries | 0 |
+| Negative latency samples | 0 |
+| Total test duration | 25.21 seconds |
+
+Latency was measured from the start of delivery generation after acquiring the delivery lock to client reception, including database persistence, serialization and broadcasting. An initial test using the database clock produced invalid negative latency samples; the corrected test uses the same machine clock for the backend and clients. These are local results with a remote PostgreSQL database, not production performance guarantees.
+
+### Reconnection Test Results
+
+| Metric | Observed result |
+|---|---:|
+| Simulated disconnection | 12 seconds |
+| Missed deliveries | 4 |
+| Recovered deliveries | 4 |
+| Recovery rate | 100% |
+| Sequence gaps | 0 |
+| Duplicate deliveries | 0 |
+
+The client recovered sequences 1435–1438 and continued receiving sequences 1439–1441 in order.
+
+### Reproducing Network Tests
+
+Start the backend, then run these standalone verification scripts from the backend directory in a separate CMD terminal with the virtual environment active:
+
+```cmd
+python verify_websocket.py
+python verify_reconnection.py
+python verify_admin_broadcast.py
+python verify_websocket_load.py
+```
+
+The admin verification script expects an administrator account with email `admin@example.com` and prompts securely for its password. Provision that account or adjust the script email for your own administrator. These network tests use the running demo match and its configured database; the admin test generates a real simulated delivery. The admin script has been updated to account for live timing metadata, but its post-update rerun has not yet been confirmed.
 
 ## Testing
 
@@ -291,12 +359,13 @@ npm run build
 | Health endpoint | 1 | 1 |
 | Cricket engine | 25 | 25 |
 | Match APIs and admin simulation | 11 | 11 |
-| **Total** | **50** | **50** |
+| WebSocket connection manager | 8 | 8 |
+| **Total** | **58** | **58** |
 
 Latest test execution:
 
 ```text
-50 passed, 1 warning in 2.15s
+58 passed, 1 warning in 2.48s
 ```
 
 ### Manual Integration Verification
@@ -318,12 +387,16 @@ Latest test execution:
 - Sequence-based history filtering and ordering: Passed
 - Invalid sequence and nonexistent match handling: Passed
 - Admin-only manual simulation: Passed
+- Live WebSocket streaming: Passed
+- Reconnection and recovery of four missed deliveries: Passed
+- Admin broadcast and persisted payload comparison: Passed (before timing metadata was added)
+- Local 50-client load test: Passed (500/500 receptions)
 
 ### Known Testing Issue
 
 A non-blocking Starlette TestClient deprecation warning related to `httpx` is present.
 
-All 50 automated tests pass despite this warning.
+All 58 automated tests pass despite this warning.
 
 ## Feature Status
 
@@ -364,8 +437,8 @@ All 50 automated tests pass despite this warning.
 - [x] Admin-only simulation endpoint
 - [x] Automated cricket engine and match API tests
 - [ ] Live scoreboard frontend
-- [ ] WebSocket broadcasting
-- [ ] WebSocket reconnection and missed-event replay
+- [x] WebSocket broadcasting
+- [x] WebSocket reconnection and missed-event replay
 - [ ] Predictions and leaderboard
 - [ ] Moderated fan chat
 
@@ -380,7 +453,8 @@ All 50 automated tests pass despite this warning.
 - [ ] Responsive match dashboard
 - [ ] Loading, empty and error states across match features
 - [ ] Accessibility verification
-- [ ] WebSocket load testing
+- [x] Local WebSocket load testing
+- [ ] Deployed WebSocket load testing
 - [ ] Production deployment
 
 ## Security Practices
@@ -406,8 +480,8 @@ All 50 automated tests pass despite this warning.
 - Only the continuously running demo match is automatically initialized.
 - The simulator currently assumes a single application worker. Multi-instance coordination is not yet implemented.
 - Ball history retrieval returns all deliveries after the requested sequence number. Large historical responses may become expensive as the database grows.
-- Automatic and manual deliveries are persisted but are not yet broadcast through WebSockets.
-- Production scalability and real-time delivery latency have not yet been verified.
+- Live WebSocket events include `generated_at` timing metadata; historical events do not.
+- Production scalability and deployed delivery latency have not yet been verified. Local latency measurements use a shared backend/client clock and exclude time waiting for the delivery lock.
 - Predictions, leaderboard, fan chat and AI integration are pending.
 - The complete frontend match dashboard and production deployment are pending.
 

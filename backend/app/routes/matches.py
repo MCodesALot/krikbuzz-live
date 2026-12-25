@@ -3,26 +3,31 @@ from fastapi import (
     Depends,
     HTTPException,
     Query,
+    Request,
 )
-from app.models.user import User
-from app.dependencies import require_admin
-from app.schemas.match import BallResponse
-from app.services.match_service import simulate_ball
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import Match, Ball
+from app.models.user import User
+from app.dependencies import require_admin
 
 from app.schemas.match import (
     MatchListResponse,
     BallHistoryResponse,
+    BallResponse,
 )
 
 from app.services.serialization import (
     serialize_match,
     serialize_ball,
+)
+
+from app.services.delivery_service import (
+    generate_and_broadcast,
+    MatchNotFoundError,
 )
 
 
@@ -81,25 +86,27 @@ def get_ball_history(
         ]
     )
 
+
 @router.post(
     "/{match_id}/simulate",
     response_model=BallResponse,
 )
-def simulate_match_ball(
+async def simulate_match_ball(
     match_id: str,
+    request: Request,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
 
-    if db.get(Match, match_id) is None:
+    try:
+        return await generate_and_broadcast(
+            lock=request.app.state.delivery_lock,
+            match_id=match_id,
+            db=db,
+        )
+
+    except MatchNotFoundError:
         raise HTTPException(
             status_code=404,
             detail="Match not found",
         )
-
-    ball = simulate_ball(
-        db=db,
-        match_id=match_id,
-    )
-
-    return serialize_ball(ball)

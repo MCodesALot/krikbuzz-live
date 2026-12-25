@@ -17,6 +17,9 @@ testing and documentation.
 | 24–25 Dec | ChatGPT | Cricket engine and simulator | Assisted with data models, scoring logic, concurrency and simulator lifecycle | Verified scoring, match transitions, restart persistence and 2.51s average delivery interval |
 | 25 Dec | ChatGPT | Match APIs | Assisted with response schemas, history retrieval and admin simulation endpoint | Verified API responses, sequence filtering, permissions and database persistence |
 | 25 Dec | ChatGPT | Automated testing and documentation | Assisted with cricket engine tests, API tests and architecture documentation | Executed full test suite: 50 passed, 1 warning |
+| 25 Dec | ChatGPT | WebSocket implementation | Assisted with connection management, live broadcasting, sequence-based replay and slow-client isolation | Verified live streaming, admin broadcasts and recovery of all 4 missed deliveries |
+| 25 Dec | ChatGPT | Performance testing | Assisted with 50-client load test and correction of database/client clock mismatch | Verified 500/500 receptions, 328.31 ms average latency and 385.15 ms maximum latency |
+| 25 Dec | ChatGPT | Regression testing | Assisted with WebSocket unit tests and verification scripts | Executed full test suite: 58 passed, 1 warning |
 
 ## AI Judgment
 

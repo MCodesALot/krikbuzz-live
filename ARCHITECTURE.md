@@ -200,3 +200,70 @@ delivery sequences.
   API contract but may become expensive as history grows.
 - WebSocket broadcasting and reconnect recovery will be
   implemented in the next phase.
+
+  ## Real-Time Broadcasting Architecture
+
+```mermaid
+flowchart TD
+    A[Automatic Simulator] --> C[Shared Delivery Service]
+    B[Admin Simulation API] --> C
+    C --> D[Async Delivery Lock]
+    D --> E[Cricket Engine]
+    E --> F[(PostgreSQL)]
+    F --> G[Serialized Ball Event]
+    G --> H[WebSocket Connection Manager]
+    H --> I[Client Queue 1]
+    H --> J[Client Queue 2]
+    H --> K[Client Queue N]
+    I --> L[Fan 1]
+    J --> M[Fan 2]
+    K --> N[Fan N]
+```
+
+### Delivery Pipeline
+
+1. The automatic simulator or authorized administrator requests a new delivery.
+2. A shared asynchronous lock serializes delivery generation.
+3. The cricket engine calculates the outcome and updates the match state.
+4. PostgreSQL persists the delivery before broadcasting.
+5. The connection manager distributes the serialized event to independent client queues.
+6. Connected clients receive events in sequence order.
+
+### Reconnection and Replay
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant W as WebSocket Server
+    participant D as PostgreSQL
+
+    C->>W: Connect with last received sequence
+    W->>W: Register client and buffer live events
+    W->>D: Read latest persisted sequence
+    W->>D: Fetch missed deliveries up to watermark
+    D-->>W: Ordered historical deliveries
+    W-->>C: Replay missed deliveries
+    W->>W: Discard buffered duplicate sequences
+    W-->>C: Continue live streaming
+```
+
+### Engineering Decisions and Trade-offs
+
+- **Persist before broadcast:** Prevents broadcasting deliveries that have not been committed to the database.
+- **Shared asynchronous lock:** Maintains delivery ordering between the automatic simulator and administrator requests.
+- **Background database execution:** Prevents synchronous database operations from blocking the asynchronous event loop.
+- **Independent client queues:** Prevents a slow client from delaying other connected clients.
+- **Bounded queues:** Each connection has a maximum queue size of 256 events to limit memory consumption.
+- **Sequence-based recovery:** Allows disconnected clients to recover persisted events without relying on an in-memory history.
+- **Batched replay:** Historical deliveries are retrieved in batches of 200 records.
+- **Send timeout:** Slow or unresponsive clients are disconnected after a five-second send timeout.
+- **Generation timestamp:** Live events include backend-generated timing metadata for local latency measurement.
+- **Single-instance deployment:** The current in-memory connection manager requires a single backend worker for consistent broadcasting. Horizontal scaling would require a shared event distribution mechanism such as Redis Pub/Sub.
+
+### Verified Performance
+
+The local backend successfully served 50 simultaneous WebSocket clients, delivering 500 out of 500 expected event receptions with zero missing, duplicate or out-of-order deliveries.
+
+Average observed latency was 328.31 ms, with a maximum of 385.15 ms. All measured receptions satisfied the one-second latency requirement.
+
+Production performance and multi-instance broadcasting have not yet been verified.

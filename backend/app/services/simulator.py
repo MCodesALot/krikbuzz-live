@@ -4,10 +4,8 @@ import time
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.services.match_service import (
-    initialize_demo_match,
-    simulate_ball,
-)
+from app.services.match_service import initialize_demo_match
+from app.services.delivery_service import generate_and_broadcast
 
 
 logger = logging.getLogger(__name__)
@@ -18,13 +16,7 @@ def prepare_demo_match() -> None:
         initialize_demo_match(db)
 
 
-def generate_next_ball() -> int:
-    with SessionLocal() as db:
-        ball = simulate_ball(db)
-        return ball.seq
-
-
-async def run_simulator() -> None:
+async def run_simulator(lock: asyncio.Lock) -> None:
     settings = get_settings()
     interval = settings.BALL_INTERVAL_SECONDS
 
@@ -41,19 +33,15 @@ async def run_simulator() -> None:
             started_at = time.monotonic()
 
             try:
-                seq = await asyncio.to_thread(
-                    generate_next_ball
-                )
+                ball = await generate_and_broadcast(lock)
 
                 logger.debug(
                     "Generated delivery with sequence %s",
-                    seq,
+                    ball.seq,
                 )
 
             except Exception:
-                logger.exception(
-                    "Failed to generate delivery"
-                )
+                logger.exception("Failed to generate delivery")
 
             elapsed = time.monotonic() - started_at
 
