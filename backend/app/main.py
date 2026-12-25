@@ -8,6 +8,8 @@ from app.routes.auth import router as auth_router
 from app.routes.matches import router as matches_router
 from app.routes.websocket import router as websocket_router
 
+from app.routes.chat import router as chat_router
+
 from app.services.simulator import (
     prepare_demo_match,
     run_simulator,
@@ -51,6 +53,7 @@ def create_app(enable_simulator: bool = True) -> FastAPI:
     app.include_router(matches_router)
     app.include_router(websocket_router)
     app.include_router(predictions_router)
+    app.include_router(chat_router)
 
     @app.get("/api/health")
     async def health_check():

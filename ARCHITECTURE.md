@@ -1,6 +1,6 @@
 # Krikbuzz Live — System Architecture
 
-## Target Architecture (AI and full dashboard planned)
+## Target Architecture (chat implemented; commentary, Q&A and full dashboard planned)
 
 ```mermaid
 flowchart TD
@@ -9,12 +9,17 @@ flowchart TD
     B <--> D[(PostgreSQL)]
     E[Match Simulator] --> D
     E --> C
-    E --> F[AI Commentary Service]
-    F <--> G[LLM Provider]
-    F --> D
-    F --> C
-    B --> H[Match Q&A and Moderation]
-    H <--> G
+    E -.-> F[Planned AI Commentary Service]
+    F -.-> G[Gemini LLM Provider]
+    F -.-> D
+    F -.-> C
+    B --> H[Chat Service and Rate Limiter]
+    H --> M[Gemini Moderation]
+    M <--> G
+    H --> D
+    H --> C
+    B -.-> Q[Planned Match Q&A]
+    Q -.-> G
 ```
 
 ## Design Decisions
@@ -24,6 +29,7 @@ flowchart TD
 - PostgreSQL for persistent match data, users, predictions and chat.
 - Deterministic cricket scoring to ensure accurate statistics.
 - Planned asynchronous AI commentary to avoid blocking live updates.
+- Implemented Gemini moderation in worker threads, with deterministic rate limiting and persistence before chat broadcasting.
 - Persistent sequence numbers for WebSocket reconnection and replay.
 - Single backend instance for the initial deployment.
 
@@ -54,11 +60,11 @@ Initial migration: `d9359d96c58a`
 
 - `matches` and `balls`: Implemented; see Cricket Simulation Architecture below.
 - `predictions`: Implemented; see Predictions and Leaderboard Architecture below.
-- `chat_messages`: Planned.
+- `chat_messages`: Implemented; see Fan Chat and AI Moderation Architecture below.
 
 The leaderboard is calculated from settled prediction points rather than maintained as a separate table.
 
-Migrations: `e8cdb9237fd7` (matches and balls), `cba10b1cf128` (predictions).
+Migrations: `e8cdb9237fd7` (matches and balls), `cba10b1cf128` (predictions), `34a4b4c1d5b3` (chat messages).
 
 ## Authentication and Authorization
 
@@ -90,7 +96,7 @@ flowchart TD
 - Invalid or missing tokens return HTTP 401.
 - Insufficient permissions return HTTP 403.
 - Database credentials and JWT secrets are loaded from environment variables.
-- Row Level Security is enabled on the users, matches, balls and predictions tables as an additional protection layer.
+- Row Level Security is enabled on the users, matches, balls, predictions and chat_messages tables as an additional protection layer.
 - Backend authorization remains mandatory because privileged database connections may bypass RLS.
 
 ## Testing Strategy
@@ -100,7 +106,7 @@ flowchart TD
 - Manual PostgreSQL integration testing through Swagger.
 - Manual verification of fan and admin access permissions.
 
-Current result: 85 automated tests passed, with one non-blocking Starlette TestClient deprecation warning.
+Current result: 112 automated tests passed in 3.84 seconds, with no warnings reported. Chat API tests use isolated SQLite and mocked AI responses; live Gemini and PostgreSQL integration is verified separately.
 
 ## Database and Authentication Trade-offs
 
@@ -126,9 +132,12 @@ Current result: 85 automated tests passed, with one non-blocking Starlette TestC
 - Ordered WebSocket broadcasting and reconnect replay.
 - Prediction submission, settlement and current-cycle leaderboard APIs.
 - Real-time leaderboard refresh notifications.
-- 85 passing automated backend tests.
+- Persistent fan chat, authenticated submission, public history and per-user rate limiting.
+- Gemini moderation with fail-closed error handling.
+- Live chat broadcasting to two WebSocket clients and history recovery.
+- 112 passing automated backend tests.
 
-Fan chat, AI features, the complete match dashboard and production deployment remain planned.
+AI commentary, grounded match Q&A, the complete match dashboard and production deployment remain planned.
 
 ## Cricket Simulation Architecture
 
@@ -219,6 +228,7 @@ flowchart TD
     F --> P[Leaderboard refresh notification when applicable]
     P --> H
     G --> H[WebSocket Connection Manager]
+    Q[Committed approved chat message] --> H
     H --> I[Client Queue 1]
     H --> J[Client Queue 2]
     H --> K[Client Queue N]
@@ -234,7 +244,7 @@ flowchart TD
 3. The cricket engine calculates the outcome and updates the match state.
 4. PostgreSQL commits the delivery, match state and any prediction settlement or voiding before broadcasting.
 5. The connection manager distributes the serialized event to independent client queues.
-6. Connected clients receive ball events in sequence order, alongside non-ball leaderboard refresh notifications.
+6. Connected clients receive ball events in sequence order, alongside non-ball leaderboard refresh notifications and approved chat events.
 
 ### Reconnection and Replay
 
@@ -365,7 +375,120 @@ The notification is an invalidation signal, not the authoritative leaderboard. C
 - One mixed-stream regression test verifies historical replay, duplicate filtering and non-ball event handling.
 - Live PostgreSQL submission and adjacent-bucket settlement (3 points) were verified.
 - Live leaderboard refresh notification and consecutive ball streaming were verified.
-- Full suite: 85 passed, 1 warning in 2.99 seconds.
+- Phase 5 regression suite: 85 passed, 1 warning in 2.99 seconds. The latest Phase 6 suite contains 112 passing tests.
 - SQLite tests do not establish PostgreSQL row-lock behavior under concurrent prediction stress; that stress test remains pending.
 - The leaderboard is computed on demand rather than cached; this simplifies consistency but may require caching or incremental aggregation at larger scale.
 - The single-instance WebSocket manager and simulator remain deployment constraints. Production latency and multi-instance coordination are unverified.
+
+
+## Fan Chat and AI Moderation Architecture
+
+### Message Processing Pipeline
+
+```mermaid
+flowchart TD
+    A[Authenticated chat request] --> B[Validate input and match]
+    B --> C[Per-user sliding window rate limiter]
+    C -->|Limit exceeded| R[429 Too Many Requests]
+    C -->|Allowed| D[Release database transaction]
+    D --> E[Gemini moderation in worker thread]
+    E -->|BLOCK| F[422 Unprocessable Entity]
+    E -->|Provider failure or invalid response| G[503 Service Unavailable]
+    E -->|ALLOW| H[Persist approved message]
+    H --> I[(PostgreSQL)]
+    I --> J[WebSocket connection manager]
+    J --> K[Connected clients]
+    I --> L[REST chat history]
+```
+
+The authenticated user's ID and name are captured before releasing the database transaction. Blocking database and moderation work for message submission runs in a worker thread; broadcasting occurs on the asynchronous event loop after the database commit. The simulator does not wait for chat moderation.
+
+### Data Model: Chat Messages
+
+| Column | Type | Constraints |
+|---|---|---|
+| id | Integer | Primary key, auto-increment |
+| match_id | VARCHAR(50) | Foreign key to matches, not null |
+| user_id | Integer | Foreign key to users, not null |
+| text | Text | Not null |
+| created_at | Timestamp with timezone | Defaults to current time, not null |
+
+Indexes: `(match_id, id)` and `(user_id, created_at)`. RLS is enabled by migration `34a4b4c1d5b3`. Only approved messages are persisted by the chat service. Chat history spans match cycles within the same match room.
+
+```mermaid
+erDiagram
+    USERS ||--o{ CHAT_MESSAGES : sends
+    MATCHES ||--o{ CHAT_MESSAGES : contains
+    USERS ||--o{ PREDICTIONS : submits
+    MATCHES ||--o{ PREDICTIONS : contains
+    MATCHES ||--o{ BALLS : contains
+```
+
+### API Contract
+
+| Method | Endpoint | Authentication |
+|---|---|---|
+| POST | `/api/matches/{id}/chat` | Bearer token |
+| GET | `/api/matches/{id}/chat` | Public |
+
+POST accepts `{"text":"Great shot!"}`. Input is trimmed, must not be blank and is limited to 500 characters. Sender identity comes from the authenticated account, not the request body. Successful submissions return HTTP 201; missing or invalid authentication returns 401, unknown matches return 404, invalid or rejected messages return 422, rate-limited requests return 429 with a Retry-After header, and moderation failures return 503.
+
+GET returns `{"messages":[...]}`. The default limit is 50 and the maximum is 100. Without `after_id`, the latest messages are returned in ascending ID order. With a positive `after_id`, messages with greater IDs are returned in ascending order up to the limit.
+
+### Rate Limiting
+
+A thread-safe, in-memory sliding window limiter permits five submission attempts per user per ten seconds. Moderation-rejected attempts count towards the limit. The limiter runs before the external AI call to reduce unnecessary quota consumption. It uses a monotonic clock and removes expired entries. It is shared across match rooms within one backend process.
+
+### Gemini Integration
+
+- SDK: `google-genai`.
+- Configured provider: `gemini`; verified model: `gemini-3.5-flash-lite`.
+- Configuration is loaded from root `.env` using `LLM_PROVIDER`, `LLM_API_KEY` and `LLM_MODEL`. Secrets must not be committed.
+- `llm_service.py` provides a reusable client and text generation wrapper with a 15-second configured HTTP timeout and one attempt.
+- `moderation_service.py` treats user content as untrusted JSON data and instructs the model to return only ALLOW or BLOCK.
+- Invalid or empty model responses and provider errors fail closed. No message is published when moderation is unavailable.
+- Normal cricket discussion and friendly rivalry are allowed; abusive harassment, hate, threats, explicit sexual content and malicious spam are blocked according to the moderation prompt.
+
+The initially selected model was unavailable to the configured account, and the initial eight-second timeout was rejected by the provider. Both settings were corrected and verified through live calls. API quotas and long-term availability have not been established.
+
+### WebSocket Chat Events and Recovery
+
+Approved chat messages use the existing connection manager and per-client queues. Example event (illustrative values):
+
+```json
+{
+  "type": "chat",
+  "id": 1,
+  "match_id": "demo",
+  "user_id": 1,
+  "name": "Cricket Fan",
+  "text": "Great shot!",
+  "created_at": "2026-12-26T00:00:00Z"
+}
+```
+
+| Event type | Purpose | Recovery |
+|---|---|---|
+| ball | Authoritative sequenced delivery | WebSocket replay using since |
+| leaderboard | Ranking refresh notification | REST leaderboard refresh |
+| chat | Approved persisted message | REST chat history |
+
+Chat and leaderboard events do not advance ball sequence numbers and are not independently replayed by the WebSocket server. The planned frontend should deduplicate chat messages by ID and reconcile recent history after reconnecting. Concurrent submissions can commit or broadcast out of ID order, so a high-water ID alone is not a strict lossless chat recovery guarantee.
+
+### Verification
+
+- 27 automated chat tests passed in 4.27 seconds, covering authentication, validation, sender identity, persistence, history, moderation decisions, fail-closed behavior and rate limiting.
+- All 112 backend tests passed in 3.84 seconds with no warnings reported.
+- Four live Gemini moderation cases passed: normal cricket discussion, abusive message, friendly rivalry and an abusive prompt-injection attempt.
+- Live `verify_chat.py` confirmed fan authentication, approved message persistence in PostgreSQL, identical chat payloads received by two WebSocket clients, HTTP 422 for abuse, no persistence of the rejected message, HTTP 401 for unauthenticated submission and history recovery.
+- One live chat integration measurement was 3.47 seconds end-to-end, including moderation, persistence and client reception. This is not an average or isolated WebSocket latency measurement.
+
+### Trade-offs and Limitations
+
+- In-memory rate limiting resets on restart and is not shared across instances. A distributed deployment would require shared rate limiting and event distribution, such as Redis.
+- Gemini moderation is probabilistic; the four live cases do not establish complete abuse or prompt-injection protection.
+- Fail-closed moderation prioritizes safety over chat availability when the provider fails or quota is exhausted.
+- Chat history is public by design and exposes sender names and approved messages, not emails or password hashes.
+- Chat history is bounded per request, but storage retention and strict concurrent chat recovery are not yet implemented.
+- The chat frontend, deployed integration tests, AI commentary and grounded match Q&A remain pending.
+- At 100,000 fans, the single-process connection manager, per-client queues, database load and provider quotas would require redesign. Shared event distribution, coordinated simulation, distributed rate limiting, bounded history and load testing are future work, not implemented features.

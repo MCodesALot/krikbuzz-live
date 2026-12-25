@@ -12,7 +12,7 @@ A mobile-first, real-time, AI-powered cricket match centre built for the India A
 - **Authentication:** JWT (PyJWT) and Argon2 (pwdlib)
 - **Testing:** Pytest, FastAPI TestClient and SQLite
 - **Real-time communication:** WebSockets (FastAPI, native WebSocket protocol)
-- **AI:** Commentary, moderation and match Q&A (planned)
+- **AI:** Google Gemini via Google Gen AI SDK (chat moderation implemented; commentary and match Q&A planned)
 
 ## Local Setup (Windows CMD)
 
@@ -48,9 +48,21 @@ python -c "import secrets; print(secrets.token_hex(32))"
 python -m alembic upgrade head
 ```
 
-10. Verify that Row Level Security (RLS) is enabled on the `users`, `matches`, `balls` and `predictions` tables in Supabase.
+10. Verify that Row Level Security (RLS) is enabled on the `users`, `matches`, `balls`, `predictions` and `chat_messages` tables in Supabase.
 
 Never commit the `.env` file, database credentials, JWT secrets or API keys to version control.
+
+### AI Configuration
+
+Create a Gemini API key in Google AI Studio and configure the following in the root `.env` file:
+
+```dotenv
+LLM_PROVIDER=gemini
+LLM_API_KEY=your_api_key
+LLM_MODEL=gemini-3.5-flash-lite
+```
+
+Replace the placeholder with your own key. The configured model was verified during development. API availability and quotas depend on your provider account. Never commit the actual key.
 
 ### Start the Backend
 
@@ -99,6 +111,8 @@ The frontend currently provides the application foundation and backend connectiv
 | POST | `/api/matches/{id}/simulate` | Admin only | Manually generate, persist and broadcast a delivery |
 | POST | `/api/matches/{id}/predictions` | Fan bearer token | Submit an upcoming-over prediction |
 | GET | `/api/matches/{id}/leaderboard` | Public | Retrieve current-cycle rankings |
+| POST | `/api/matches/{id}/chat` | Bearer token | Submit a message for AI moderation and publication |
+| GET | `/api/matches/{id}/chat` | Public | Retrieve approved chat history |
 | WS | `/ws?matchId=demo&since=0` | Public | Replay missed deliveries and stream live events |
 
 Interactive API documentation is available at `/docs`.
@@ -127,6 +141,15 @@ Passwords are securely hashed using Argon2 before being stored in the database. 
 All publicly registered users receive the fan role by default. Users cannot assign themselves administrator privileges during registration.
 
 Administrative operations are protected through server-side role-based authorization.
+
+## Demo Fan Account
+
+The development database has a test fan account for local verification:
+
+- Email: `fan@example.com`
+- Password: `DemoPassword123!`
+
+For a fresh database, register a test fan through the signup endpoint before running the verification scripts. Use these credentials only for a disposable demo fan account, never for an administrator or personal account.
 
 ## Admin Account Setup
 
@@ -277,6 +300,47 @@ Retrieve rankings using `GET /api/matches/demo/leaderboard`. WebSocket events of
 
 Live PostgreSQL submission, settlement, adjacent-bucket scoring (3 points), leaderboard retrieval and mixed-event broadcasting have been verified. The prediction and leaderboard frontend remains pending.
 
+## Fan Chat and AI Moderation
+
+- Authenticated users can submit messages of up to 500 characters; blank messages are rejected.
+- Sender identity is derived from the authenticated user, not the request body.
+- Each user is limited to five submission attempts per rolling ten-second window, including rejected moderation attempts.
+- Gemini classifies messages as ALLOW or BLOCK before publication. Normal cricket discussion and friendly rivalry are permitted.
+- Approved messages are persisted in PostgreSQL before broadcasting to connected clients.
+- Blocking moderation runs in a worker thread, and the database transaction is released before the external AI request.
+- Moderation fails closed: provider failures or invalid responses do not publish messages.
+
+### Chat API
+
+Send an authenticated request to `POST /api/matches/demo/chat`:
+
+```json
+{"text": "What a brilliant six!"}
+```
+
+| HTTP status | Meaning |
+|---|---|
+| 201 | Approved message persisted and broadcast |
+| 401 | Missing or invalid authentication |
+| 404 | Match not found |
+| 422 | Invalid input or message rejected by moderation |
+| 429 | Rate limit exceeded; Retry-After header provided |
+| 503 | Moderation unavailable |
+
+Retrieve approved messages with `GET /api/matches/demo/chat?limit=50`. The default limit is 50 and the maximum is 100. Use `after_id` to retrieve messages with IDs greater than a known message ID, in ascending order.
+
+WebSocket events of type `chat` contain the message ID, match ID, user ID, sender name, text and creation timestamp. Chat events do not advance ball sequence numbers. Clients should reconcile recent history after reconnecting and deduplicate by message ID. Concurrent chat submissions may arrive out of order.
+
+### Chat Verification
+
+- 27 automated chat tests passed using mocked moderation and isolated SQLite storage.
+- Four live Gemini moderation cases passed: normal discussion, abuse, friendly rivalry and an abusive prompt injection attempt.
+- Two simultaneous WebSocket clients received the same approved message.
+- PostgreSQL persistence, HTTP 422 rejection, non-persistence of rejected messages, authentication and history recovery were verified.
+- One local end-to-end chat test measured 3.47 seconds, including AI moderation, persistence and reception. This is not an average or isolated WebSocket latency measurement.
+
+Run `python verify_chat.py` from the backend directory while the server is running. The script prompts for fan credentials and submits one approved test message and one abusive test message.
+
 ## Real-Time WebSocket Streaming
 
 Connect to the local backend using:
@@ -341,6 +405,7 @@ python verify_reconnection.py
 python verify_admin_broadcast.py
 python verify_websocket_load.py
 python verify_leaderboard_broadcast.py
+python verify_chat.py
 ```
 
 The admin verification script expects an administrator account with email `admin@example.com` and prompts securely for its password. Provision that account or adjust the script email for your own administrator. These network tests use the running demo match and its configured database; the admin test generates a real simulated delivery. All four original scripts passed again after being updated to ignore non-ball events. The leaderboard broadcast script also passed, receiving five consecutive balls and a leaderboard notification.
@@ -355,7 +420,7 @@ From the backend folder with the virtual environment active and the environment 
 python -m pytest -v
 ```
 
-Automated authentication, match API and prediction tests use an isolated in-memory SQLite database to avoid modifying actual Supabase data.
+Automated authentication, match API, prediction and chat tests use an isolated in-memory SQLite database to avoid modifying actual Supabase data.
 
 Cricket engine tests use predetermined delivery outcomes to verify scoring logic, innings transitions, match completion and sequence preservation.
 
@@ -387,12 +452,13 @@ npm run build
 | WebSocket connection manager | 8 | 8 |
 | Predictions and leaderboard | 26 | 26 |
 | WebSocket stream regression | 1 | 1 |
-| **Total** | **85** | **85** |
+| Chat, moderation and rate limiting | 27 | 27 |
+| **Total** | **112** | **112** |
 
 Latest test execution:
 
 ```text
-85 passed, 1 warning in 2.99s
+112 passed in 3.84s
 ```
 
 ### Manual Integration Verification
@@ -422,11 +488,14 @@ Latest test execution:
 - Adjacent-bucket scoring and leaderboard retrieval: Passed
 - Real-time leaderboard notifications and ball sequence continuity: Passed
 
-### Known Testing Issue
+- Live Gemini moderation: Passed (4/4 cases)
+- Chat persistence and two-client WebSocket broadcast: Passed
+- Abusive message rejection and non-persistence: Passed
+- Chat history recovery: Passed
 
-A non-blocking Starlette TestClient deprecation warning related to `httpx` is present.
+### Testing Notes
 
-All 85 automated tests pass despite this warning.
+The earlier Starlette TestClient deprecation warning related to `httpx` did not appear in the latest 112-test run. Automated moderation tests use mocked responses; live provider behavior is verified separately.
 
 ## Feature Status
 
@@ -473,12 +542,15 @@ All 85 automated tests pass despite this warning.
 - [x] Prediction deadline enforcement and automatic settlement
 - [x] Real-time leaderboard refresh notifications
 - [ ] Predictions and leaderboard frontend
-- [ ] Moderated fan chat
+- [x] Moderated fan chat backend
+- [x] Persistent chat history and WebSocket broadcasting
+- [x] Chat rate limiting and automated tests
+- [ ] Fan chat frontend
 
 ### AI Features
 
 - [ ] AI-generated ball-by-ball commentary
-- [ ] AI-powered chat moderation
+- [x] AI-powered chat moderation
 - [ ] Grounded match Q&A
 
 ### User Interface and Deployment
@@ -504,10 +576,12 @@ All 85 automated tests pass despite this warning.
 - Prediction submission and settlement coordinate through match row locking.
 - PostgreSQL row-level locking protects concurrent match updates.
 - Match state and delivery records are committed together in a transaction.
-- Row Level Security is enabled on the `users`, `matches`, `balls` and `predictions` tables.
+- Row Level Security is enabled on the `users`, `matches`, `balls`, `predictions` and `chat_messages` tables.
 - Database access is performed through the backend, which enforces authentication and authorization independently of RLS.
 - API inputs are validated using Pydantic and FastAPI.
 - Automated API tests use an isolated database.
+- Chat rate limiting occurs before AI moderation.
+- Chat moderation fails closed; rejected messages are not persisted or broadcast.
 
 ## Current Limitations
 
@@ -519,7 +593,10 @@ All 85 automated tests pass despite this warning.
 - Production scalability and deployed delivery latency have not yet been verified. Local latency measurements use a shared backend/client clock and exclude time waiting for the delivery lock.
 - Concurrent prediction submission has not been stress-tested against PostgreSQL.
 - Leaderboard notifications are not replayed; clients must refresh rankings after reconnection.
-- Fan chat and AI integration are pending.
+- Chat rate limiting is in-memory, assumes a single backend instance and resets on restart.
+- Gemini availability and API quotas affect chat availability. Moderation is probabilistic; four live cases do not establish comprehensive abuse or prompt injection protection.
+- Chat events are not replayed over WebSockets; clients must reconcile REST history. Concurrent submissions may arrive out of order, and ID-based incremental recovery alone may miss late-committed messages.
+- AI-generated commentary and grounded match Q&A remain pending.
 - The complete frontend match dashboard and production deployment are pending.
 
 ## AI Usage
@@ -530,7 +607,9 @@ AI-assisted code is reviewed and verified through manual integration tests and a
 
 Core cricket scoring and authorization use deterministic logic rather than LLM-generated decisions. Prediction deadlines, settlement, scoring and leaderboard rankings also use deterministic backend logic. Live testing identified a missing replay function after an AI-assisted edit; the function was restored and a regression test added.
 
-AI will be used for language-based features such as commentary, chat moderation and grounded match Q&A rather than authoritative cricket calculations.
+Gemini is used for contextual chat moderation. Authentication, rate limiting, persistence and broadcasting remain deterministic. AI-assisted model selection and timeout configuration were corrected after live testing revealed an unavailable model and an unsupported timeout. Mocked moderation responses conserve API quota and make automated tests reproducible.
+
+AI-generated commentary and grounded match Q&A are planned as language-based features rather than sources of authoritative cricket calculations.
 
 Detailed AI contributions and verification activities are documented in the AI Usage Log.
 

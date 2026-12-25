@@ -23,6 +23,9 @@ testing and documentation.
 | 25–26 Dec | ChatGPT | Predictions and leaderboard | Assisted with prediction models, deadline enforcement, transactional settlement and ranking logic | Verified 26 prediction tests, live PostgreSQL submission, settlement and leaderboard scoring |
 | 26 Dec | ChatGPT | WebSocket debugging | Identified missing replay function, restored streaming logic and updated mixed-event verification scripts | Verified replay recovery, leaderboard notifications and all 85 automated tests |
 | 26 Dec | ChatGPT | Performance testing | Assisted with regression testing of 50 concurrent WebSocket clients | Verified 500/500 receptions, 317.07 ms average latency and 405.39 ms maximum latency |
+| 26 Dec | ChatGPT | Chat infrastructure | Assisted with chat persistence, rate limiting, REST APIs and WebSocket broadcasting | Verified message persistence, authentication and rate-limit enforcement |
+| 26 Dec | ChatGPT | Gemini integration and moderation | Assisted with model selection, timeout debugging and moderation prompts | Verified all four live moderation cases, including an abusive prompt injection attempt |
+| 26 Dec | ChatGPT | Chat testing | Assisted with automated tests and live integration verification | Verified 112 automated tests and two-client chat broadcasting with 3.47s end-to-end response time |
 
 ## AI Judgment
 
@@ -32,3 +35,7 @@ testing and documentation.
 - AI commentary and Q&A are designed to use stored match data.
 - Prediction deadlines, bucket scoring, settlement and leaderboard rankings use deterministic backend logic rather than AI.
 - AI-assisted WebSocket changes introduced a missing function that existing tests did not detect. Live testing exposed the issue, which was corrected and covered by a new regression test.
+- AI is used for contextual chat moderation, while authentication, rate limiting, persistence and broadcasting remain deterministic.
+- Moderation fails closed: messages are not published if the AI service fails or returns an invalid response.
+- AI-generated implementation suggestions were corrected after live testing revealed an unavailable model and an unsupported timeout.
+- Mocked AI responses are used in automated tests to conserve API quota and ensure reproducibility.
