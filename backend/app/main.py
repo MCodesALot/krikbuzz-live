@@ -1,5 +1,4 @@
 import asyncio
-from app.routes.predictions import router as predictions_router
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
@@ -7,7 +6,7 @@ from fastapi import FastAPI
 from app.routes.auth import router as auth_router
 from app.routes.matches import router as matches_router
 from app.routes.websocket import router as websocket_router
-
+from app.routes.predictions import router as predictions_router
 from app.routes.chat import router as chat_router
 
 from app.services.simulator import (
@@ -15,32 +14,44 @@ from app.services.simulator import (
     run_simulator,
 )
 
+from app.services.commentary_service import (
+    initialize_commentary_templates,
+)
+
+from app.routes.ask import router as ask_router
 
 def create_app(enable_simulator: bool = True) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-
         app.state.delivery_lock = asyncio.Lock()
 
         simulator_task = None
+        commentary_task = None
+
+        if enable_simulator:
+            await asyncio.to_thread(prepare_demo_match)
+
+            commentary_task = asyncio.create_task(
+                asyncio.to_thread(
+                    initialize_commentary_templates
+                )
+            )
+
+            simulator_task = asyncio.create_task(
+                run_simulator(app.state.delivery_lock)
+            )
 
         try:
-            if enable_simulator:
-                await asyncio.to_thread(prepare_demo_match)
-
-                simulator_task = asyncio.create_task(
-                    run_simulator(app.state.delivery_lock)
-                )
-
             yield
 
         finally:
-            if simulator_task is not None:
-                simulator_task.cancel()
+            for task in (simulator_task, commentary_task):
+                if task is not None:
+                    task.cancel()
 
-                with suppress(asyncio.CancelledError):
-                    await simulator_task
+                    with suppress(asyncio.CancelledError):
+                        await task
 
     app = FastAPI(
         title="Krikbuzz Live API",
@@ -54,6 +65,7 @@ def create_app(enable_simulator: bool = True) -> FastAPI:
     app.include_router(websocket_router)
     app.include_router(predictions_router)
     app.include_router(chat_router)
+    app.include_router(ask_router)
 
     @app.get("/api/health")
     async def health_check():

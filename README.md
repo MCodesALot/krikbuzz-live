@@ -12,7 +12,7 @@ A mobile-first, real-time, AI-powered cricket match centre built for the India A
 - **Authentication:** JWT (PyJWT) and Argon2 (pwdlib)
 - **Testing:** Pytest, FastAPI TestClient and SQLite
 - **Real-time communication:** WebSockets (FastAPI, native WebSocket protocol)
-- **AI:** Google Gemini via Google Gen AI SDK (chat moderation implemented; commentary and match Q&A planned)
+- **AI:** Google Gemini via Google Gen AI SDK (chat moderation, AI-selected commentary phrases and grounded match Q&A implemented)
 
 ## Local Setup (Windows CMD)
 
@@ -113,6 +113,7 @@ The frontend currently provides the application foundation and backend connectiv
 | GET | `/api/matches/{id}/leaderboard` | Public | Retrieve current-cycle rankings |
 | POST | `/api/matches/{id}/chat` | Bearer token | Submit a message for AI moderation and publication |
 | GET | `/api/matches/{id}/chat` | Public | Retrieve approved chat history |
+| POST | `/api/matches/{id}/ask` | Bearer token | Ask a grounded match question |
 | WS | `/ws?matchId=demo&since=0` | Public | Replay missed deliveries and stream live events |
 
 Interactive API documentation is available at `/docs`.
@@ -246,7 +247,7 @@ Example response structure:
       "legal_balls": 98,
       "overs": "16.2",
       "run_rate": 7.35,
-      "commentary": null,
+      "commentary": "16.2: Four runs — Bengaluru are 120/3.",
       "created_at": "2026-12-25T00:00:00Z"
     }
   ]
@@ -341,6 +342,29 @@ WebSocket events of type `chat` contain the message ID, match ID, user ID, sende
 
 Run `python verify_chat.py` from the backend directory while the server is running. The script prompts for fan credentials and submits one approved test message and one abusive test message.
 
+## AI Commentary and Grounded Match Q&A
+
+### Commentary
+
+At startup, `initialize_commentary_templates()` runs in a background thread and asks Gemini to select and order allowlisted phrases for nine delivery categories: dot, single, double, triple, four, six, wicket, wide and no-ball. The response is validated before populating a thread-safe in-memory cache. `generate_commentary(ball)` selects a phrase by sequence number and inserts the authoritative delivery position, batting team and score. The ball and commentary are committed together before WebSocket broadcast. Built-in phrases are used before initialization or if initialization fails; historical balls created before this feature may have null commentary.
+
+This is AI-selected phrase rendering, **not fresh LLM inference for every ball**; the per-ball AI generation requirement is only partially met. At a 2.5-second interval, individual calls would require approximately 34,560 requests/day. The tested Gemini account allowed 500 requests/day for the configured model. Gemma 4 26B took 25.42 seconds and 1,174 total tokens (1,127 thinking tokens) on one simple request; disabling thinking via `thinking_budget=0` was rejected. These observations motivated the cached approach. Quotas may change. The cache is not persisted and initialization is attempted once per startup.
+
+### Ask the Match
+
+`POST /api/matches/{id}/ask` requires a bearer token and accepts `{"question":"What is the current score?"}`. It returns `{"answer":"..."}`. Questions are trimmed, limited to 500 characters and cannot be blank. The separate per-user sliding window limiter permits three attempts per 60 seconds before calling Gemini.
+
+Gemini classifies untrusted question text into an allowlisted intent: current_score, batting_team, run_rate, chase_status, sixes, fours, wickets, last_ball, last_over, leaderboard, match_status or unsupported. Python and controlled SQLAlchemy queries construct the answer; the model cannot execute SQL or supply authoritative statistics. Ball statistics are scoped to the current cycle. The database transaction is released before classification and match state is fetched again afterward. The synchronous endpoint runs in FastAPI's thread pool.
+
+Unsupported questions (including player-level data and future predictions) return HTTP 200 with an explanatory refusal. Missing authentication returns 401, unknown match 404, invalid input 422, rate limit 429 with Retry-After, and AI failure 503. Intent classification can be wrong; separate queries can observe different moments of the live match. Rate limits are process-local and do not guarantee protection against shared provider quota exhaustion.
+
+### Verification
+
+- `python verify_commentary.py`: successful Gemini initialization and all nine outcome checks.
+- `python verify_live_commentary.py`: ten consecutive WebSocket deliveries with commentary, correct score/team and matching persisted history (sequences 2336–2345). This test does not distinguish AI-selected phrases from fallback phrases.
+- `python verify_ask.py`: three live Gemini questions passed (score, sixes, unsupported player question), plus authentication and rate limiting; average response 0.95 seconds across three requests.
+- 26 automated Q&A tests passed in 2.06 seconds; full regression suite: 138 passed in 4.48 seconds. Mocked classification tests verify controlled answers, not real-model classification accuracy.
+
 ## Real-Time WebSocket Streaming
 
 Connect to the local backend using:
@@ -406,6 +430,8 @@ python verify_admin_broadcast.py
 python verify_websocket_load.py
 python verify_leaderboard_broadcast.py
 python verify_chat.py
+python verify_live_commentary.py
+python verify_ask.py
 ```
 
 The admin verification script expects an administrator account with email `admin@example.com` and prompts securely for its password. Provision that account or adjust the script email for your own administrator. These network tests use the running demo match and its configured database; the admin test generates a real simulated delivery. All four original scripts passed again after being updated to ignore non-ball events. The leaderboard broadcast script also passed, receiving five consecutive balls and a leaderboard notification.
@@ -420,7 +446,7 @@ From the backend folder with the virtual environment active and the environment 
 python -m pytest -v
 ```
 
-Automated authentication, match API, prediction and chat tests use an isolated in-memory SQLite database to avoid modifying actual Supabase data.
+Automated authentication, match API, prediction, chat and Q&A tests use an isolated in-memory SQLite database to avoid modifying actual Supabase data.
 
 Cricket engine tests use predetermined delivery outcomes to verify scoring logic, innings transitions, match completion and sequence preservation.
 
@@ -453,12 +479,13 @@ npm run build
 | Predictions and leaderboard | 26 | 26 |
 | WebSocket stream regression | 1 | 1 |
 | Chat, moderation and rate limiting | 27 | 27 |
-| **Total** | **112** | **112** |
+| Grounded match Q&A | 26 | 26 |
+| **Total** | **138** | **138** |
 
 Latest test execution:
 
 ```text
-112 passed in 3.84s
+138 passed in 4.48s
 ```
 
 ### Manual Integration Verification
@@ -482,7 +509,7 @@ Latest test execution:
 - Admin-only manual simulation: Passed
 - Live WebSocket streaming: Passed
 - Reconnection and recovery of four missed deliveries: Passed
-- Admin broadcast and persisted payload comparison: Passed (including live timing metadata)
+- Admin broadcast and persisted payload comparison: Passed (excluding live-only timing metadata)
 - Local 50-client load test: Passed (500/500 receptions)
 - Live prediction submission and settlement: Passed
 - Adjacent-bucket scoring and leaderboard retrieval: Passed
@@ -492,10 +519,13 @@ Latest test execution:
 - Chat persistence and two-client WebSocket broadcast: Passed
 - Abusive message rejection and non-persistence: Passed
 - Chat history recovery: Passed
+- Commentary initialization and nine delivery categories: Passed
+- Ten live commentary events and persistence: Passed
+- Three live Q&A questions, authentication and rate limiting: Passed
 
 ### Testing Notes
 
-The earlier Starlette TestClient deprecation warning related to `httpx` did not appear in the latest 112-test run. Automated moderation tests use mocked responses; live provider behavior is verified separately.
+The earlier Starlette TestClient deprecation warning related to `httpx` did not appear in the latest 138-test run. Automated moderation tests use mocked responses; live provider behavior is verified separately.
 
 ## Feature Status
 
@@ -549,9 +579,11 @@ The earlier Starlette TestClient deprecation warning related to `httpx` did not 
 
 ### AI Features
 
-- [ ] AI-generated ball-by-ball commentary
+- [x] AI-selected commentary phrases with deterministic per-ball rendering
+- [ ] Fresh LLM inference for every ball (partial requirement)
 - [x] AI-powered chat moderation
-- [ ] Grounded match Q&A
+- [x] Grounded match Q&A backend
+- [ ] Ask the Match frontend
 
 ### User Interface and Deployment
 
@@ -596,7 +628,7 @@ The earlier Starlette TestClient deprecation warning related to `httpx` did not 
 - Chat rate limiting is in-memory, assumes a single backend instance and resets on restart.
 - Gemini availability and API quotas affect chat availability. Moderation is probabilistic; four live cases do not establish comprehensive abuse or prompt injection protection.
 - Chat events are not replayed over WebSockets; clients must reconcile REST history. Concurrent submissions may arrive out of order, and ID-based incremental recovery alone may miss late-committed messages.
-- AI-generated commentary and grounded match Q&A remain pending.
+- Commentary uses cached AI-selected phrases rather than fresh per-ball inference. Q&A supports fixed intents; misclassification, provider outages and shared quotas remain risks.
 - The complete frontend match dashboard and production deployment are pending.
 
 ## AI Usage
@@ -609,7 +641,7 @@ Core cricket scoring and authorization use deterministic logic rather than LLM-g
 
 Gemini is used for contextual chat moderation. Authentication, rate limiting, persistence and broadcasting remain deterministic. AI-assisted model selection and timeout configuration were corrected after live testing revealed an unavailable model and an unsupported timeout. Mocked moderation responses conserve API quota and make automated tests reproducible.
 
-AI-generated commentary and grounded match Q&A are planned as language-based features rather than sources of authoritative cricket calculations.
+Gemini selects allowlisted commentary phrases at startup and classifies Q&A intents. Deterministic rendering and controlled queries supply the facts. See the AI Commentary and Grounded Match Q&A section for the benchmark and limitations.
 
 Detailed AI contributions and verification activities are documented in the AI Usage Log.
 

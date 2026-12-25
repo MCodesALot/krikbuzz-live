@@ -26,6 +26,9 @@ testing and documentation.
 | 26 Dec | ChatGPT | Chat infrastructure | Assisted with chat persistence, rate limiting, REST APIs and WebSocket broadcasting | Verified message persistence, authentication and rate-limit enforcement |
 | 26 Dec | ChatGPT | Gemini integration and moderation | Assisted with model selection, timeout debugging and moderation prompts | Verified all four live moderation cases, including an abusive prompt injection attempt |
 | 26 Dec | ChatGPT | Chat testing | Assisted with automated tests and live integration verification | Verified 112 automated tests and two-client chat broadcasting with 3.47s end-to-end response time |
+| 26 Dec | ChatGPT | Commentary architecture | Assisted with model benchmarking, quota analysis and AI-selected commentary phrases | Verified all nine delivery categories and 10/10 live commentary events with database persistence |
+| 26 Dec | ChatGPT | Grounded match Q&A | Assisted with intent classification, controlled SQL queries, deterministic answers and rate limiting | Verified 26 automated Q&A tests and three live Gemini questions with 0.95s average response time |
+| 26 Dec | ChatGPT | Integration and regression testing | Assisted with background AI initialization, debugging and verification scripts | Verified all 138 automated tests passed |
 
 ## AI Judgment
 
@@ -39,3 +42,8 @@ testing and documentation.
 - Moderation fails closed: messages are not published if the AI service fails or returns an invalid response.
 - AI-generated implementation suggestions were corrected after live testing revealed an unavailable model and an unsupported timeout.
 - Mocked AI responses are used in automated tests to conserve API quota and ensure reproducibility.
+- Benchmarked Gemma 4 26B and rejected direct per-ball inference due to its 25.42-second response time and high thinking-token consumption.
+- Selected reusable AI-ranked commentary phrases to conserve API quota. This is a deliberate compromise rather than fresh LLM generation for every ball.
+- Kept commentary initialization independent of the live simulator, with deterministic fallback phrases.
+- Restricted Q&A AI usage to allowlisted intent classification. All scores, statistics and answers are calculated from stored match data.
+- Used mocked AI responses for automated testing and real Gemini requests for integration verification.

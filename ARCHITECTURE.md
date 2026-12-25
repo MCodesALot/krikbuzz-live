@@ -1,6 +1,6 @@
 # Krikbuzz Live — System Architecture
 
-## Target Architecture (chat implemented; commentary, Q&A and full dashboard planned)
+## System Architecture (backend implemented; full dashboard planned)
 
 ```mermaid
 flowchart TD
@@ -9,17 +9,17 @@ flowchart TD
     B <--> D[(PostgreSQL)]
     E[Match Simulator] --> D
     E --> C
-    E -.-> F[Planned AI Commentary Service]
-    F -.-> G[Gemini LLM Provider]
-    F -.-> D
-    F -.-> C
+    G[Gemini LLM Provider] --> T[Startup phrase selection and validation]
+    T --> F[In-memory phrase cache]
+    F --> E
     B --> H[Chat Service and Rate Limiter]
     H --> M[Gemini Moderation]
     M <--> G
     H --> D
     H --> C
-    B -.-> Q[Planned Match Q&A]
-    Q -.-> G
+    B --> Q[Grounded Match Q&A]
+    Q --> G
+    Q --> D
 ```
 
 ## Design Decisions
@@ -28,7 +28,7 @@ flowchart TD
 - FastAPI for asynchronous APIs and WebSocket support.
 - PostgreSQL for persistent match data, users, predictions and chat.
 - Deterministic cricket scoring to ensure accurate statistics.
-- Planned asynchronous AI commentary to avoid blocking live updates.
+- Background AI phrase initialization and deterministic per-ball rendering to avoid blocking live updates.
 - Implemented Gemini moderation in worker threads, with deterministic rate limiting and persistence before chat broadcasting.
 - Persistent sequence numbers for WebSocket reconnection and replay.
 - Single backend instance for the initial deployment.
@@ -106,7 +106,7 @@ flowchart TD
 - Manual PostgreSQL integration testing through Swagger.
 - Manual verification of fan and admin access permissions.
 
-Current result: 112 automated tests passed in 3.84 seconds, with no warnings reported. Chat API tests use isolated SQLite and mocked AI responses; live Gemini and PostgreSQL integration is verified separately.
+Current result: 138 automated tests passed in 4.48 seconds, with no warnings reported. Chat and Q&A API tests use isolated SQLite and mocked AI responses; live Gemini and PostgreSQL integration is verified separately.
 
 ## Database and Authentication Trade-offs
 
@@ -135,9 +135,11 @@ Current result: 112 automated tests passed in 3.84 seconds, with no warnings rep
 - Persistent fan chat, authenticated submission, public history and per-user rate limiting.
 - Gemini moderation with fail-closed error handling.
 - Live chat broadcasting to two WebSocket clients and history recovery.
-- 112 passing automated backend tests.
+- AI-selected commentary phrases, persisted ball commentary and live streaming.
+- Grounded match Q&A with allowlisted intents and deterministic answers.
+- 138 passing automated backend tests.
 
-AI commentary, grounded match Q&A, the complete match dashboard and production deployment remain planned.
+The complete match dashboard and production deployment remain planned. Fresh per-ball LLM inference is not implemented.
 
 ## Cricket Simulation Architecture
 
@@ -148,7 +150,7 @@ flowchart TD
     C --> D[PostgreSQL Row Lock]
     D --> E[Deterministic Cricket Engine]
     E --> F[Update Match State]
-    E --> G[Create Ball Record]
+    E --> G[Create Ball Record and Render Commentary]
     F --> H[Database Transaction]
     G --> H
     H --> I[PostgreSQL]
@@ -241,7 +243,7 @@ flowchart TD
 
 1. The automatic simulator or authorized administrator requests a new delivery.
 2. A shared asynchronous lock serializes delivery generation.
-3. The cricket engine calculates the outcome and updates the match state.
+3. The cricket engine calculates the outcome and updates the match state; commentary is rendered from the cached or fallback phrase and ball facts.
 4. PostgreSQL commits the delivery, match state and any prediction settlement or voiding before broadcasting.
 5. The connection manager distributes the serialized event to independent client queues.
 6. Connected clients receive ball events in sequence order, alongside non-ball leaderboard refresh notifications and approved chat events.
@@ -375,7 +377,7 @@ The notification is an invalidation signal, not the authoritative leaderboard. C
 - One mixed-stream regression test verifies historical replay, duplicate filtering and non-ball event handling.
 - Live PostgreSQL submission and adjacent-bucket settlement (3 points) were verified.
 - Live leaderboard refresh notification and consecutive ball streaming were verified.
-- Phase 5 regression suite: 85 passed, 1 warning in 2.99 seconds. The latest Phase 6 suite contains 112 passing tests.
+- Phase 5 regression suite: 85 passed, 1 warning in 2.99 seconds. Phase 6 contained 112 passing tests; Phase 7 contains 138.
 - SQLite tests do not establish PostgreSQL row-lock behavior under concurrent prediction stress; that stress test remains pending.
 - The leaderboard is computed on demand rather than cached; this simplifies consistency but may require caching or incremental aggregation at larger scale.
 - The single-instance WebSocket manager and simulator remain deployment constraints. Production latency and multi-instance coordination are unverified.
@@ -490,5 +492,58 @@ Chat and leaderboard events do not advance ball sequence numbers and are not ind
 - Fail-closed moderation prioritizes safety over chat availability when the provider fails or quota is exhausted.
 - Chat history is public by design and exposes sender names and approved messages, not emails or password hashes.
 - Chat history is bounded per request, but storage retention and strict concurrent chat recovery are not yet implemented.
-- The chat frontend, deployed integration tests, AI commentary and grounded match Q&A remain pending.
+- The chat frontend and deployed integration tests remain pending.
 - At 100,000 fans, the single-process connection manager, per-client queues, database load and provider quotas would require redesign. Shared event distribution, coordinated simulation, distributed rate limiting, bounded history and load testing are future work, not implemented features.
+
+## AI Commentary and Grounded Match Q&A
+
+### Commentary
+
+At startup, `initialize_commentary_templates()` runs in a background thread and asks Gemini to select and order allowlisted phrases for nine delivery categories: dot, single, double, triple, four, six, wicket, wide and no-ball. The response is validated before populating a thread-safe in-memory cache. `generate_commentary(ball)` selects a phrase by sequence number and inserts the authoritative delivery position, batting team and score. The ball and commentary are committed together before WebSocket broadcast. Built-in phrases are used before initialization or if initialization fails; historical balls created before this feature may have null commentary.
+
+This is AI-selected phrase rendering, **not fresh LLM inference for every ball**; the per-ball AI generation requirement is only partially met. At a 2.5-second interval, individual calls would require approximately 34,560 requests/day. The tested Gemini account allowed 500 requests/day for the configured model. Gemma 4 26B took 25.42 seconds and 1,174 total tokens (1,127 thinking tokens) on one simple request; disabling thinking via `thinking_budget=0` was rejected. These observations motivated the cached approach. Quotas may change. The cache is not persisted and initialization is attempted once per startup.
+
+### Ask the Match
+
+`POST /api/matches/{id}/ask` requires a bearer token and accepts `{"question":"What is the current score?"}`. It returns `{"answer":"..."}`. Questions are trimmed, limited to 500 characters and cannot be blank. The separate per-user sliding window limiter permits three attempts per 60 seconds before calling Gemini.
+
+Gemini classifies untrusted question text into an allowlisted intent: current_score, batting_team, run_rate, chase_status, sixes, fours, wickets, last_ball, last_over, leaderboard, match_status or unsupported. Python and controlled SQLAlchemy queries construct the answer; the model cannot execute SQL or supply authoritative statistics. Ball statistics are scoped to the current cycle. The database transaction is released before classification and match state is fetched again afterward. The synchronous endpoint runs in FastAPI's thread pool.
+
+Unsupported questions (including player-level data and future predictions) return HTTP 200 with an explanatory refusal. Missing authentication returns 401, unknown match 404, invalid input 422, rate limit 429 with Retry-After, and AI failure 503. Intent classification can be wrong; separate queries can observe different moments of the live match. Rate limits are process-local and do not guarantee protection against shared provider quota exhaustion.
+
+### Verification
+
+- `python verify_commentary.py`: successful Gemini initialization and all nine outcome checks.
+- `python verify_live_commentary.py`: ten consecutive WebSocket deliveries with commentary, correct score/team and matching persisted history (sequences 2336–2345). This test does not distinguish AI-selected phrases from fallback phrases.
+- `python verify_ask.py`: three live Gemini questions passed (score, sixes, unsupported player question), plus authentication and rate limiting; average response 0.95 seconds across three requests.
+- 26 automated Q&A tests passed in 2.06 seconds; full regression suite: 138 passed in 4.48 seconds. Mocked classification tests verify controlled answers, not real-model classification accuracy.
+
+### AI Data Flow
+
+```mermaid
+flowchart TD
+    S[Application startup] --> G[Gemini phrase selection in background thread]
+    G --> V{Allowlist validation}
+    V -->|Valid| C[Thread-safe phrase cache]
+    V -->|Failure| F[Built-in fallback phrases]
+    B[Authoritative ball record] --> R[Deterministic commentary renderer]
+    C --> R
+    F --> R
+    R --> D[(PostgreSQL commit)]
+    D --> W[WebSocket ball event]
+```
+
+```mermaid
+flowchart TD
+    U[Authenticated question] --> L[Validate and rate limit]
+    L --> T[Release database transaction]
+    T --> G[Gemini intent classification]
+    G --> A{Allowlisted supported intent}
+    A -->|No| N[Unsupported answer]
+    A -->|Yes| Q[Controlled queries and calculations]
+    Q --> D[(PostgreSQL)]
+    D --> R[Deterministic answer]
+    G -->|Provider failure| E[503 response]
+```
+
+No additional tables or migrations were needed. Commentary uses the existing `balls.commentary` field; questions and answers are not persisted. The shared Gemini client is used for moderation, startup phrase selection and Q&A. At larger scale, distributed rate limiting, provider quota budgeting, consistent read snapshots and coordinated cache initialization would be needed. These are future improvements, not implemented capabilities.

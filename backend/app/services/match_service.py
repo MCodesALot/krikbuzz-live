@@ -4,6 +4,8 @@ from sqlalchemy.exc import IntegrityError
 from app.models.match import Match
 from sqlalchemy import select
 
+from app.services.commentary_service import generate_commentary
+
 from app.services.prediction_service import (
     settle_over_predictions,
     void_future_predictions,
@@ -87,6 +89,7 @@ def simulate_ball(
         previous_innings = match.innings
 
         ball = apply_delivery(match, outcome)
+        ball.commentary = generate_commentary(ball)
 
         over_completed = (
             ball.is_legal
