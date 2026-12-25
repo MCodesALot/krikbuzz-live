@@ -1,5 +1,5 @@
 import asyncio
-
+from app.routes.predictions import router as predictions_router
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
@@ -50,6 +50,7 @@ def create_app(enable_simulator: bool = True) -> FastAPI:
     app.include_router(auth_router)
     app.include_router(matches_router)
     app.include_router(websocket_router)
+    app.include_router(predictions_router)
 
     @app.get("/api/health")
     async def health_check():

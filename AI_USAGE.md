@@ -20,6 +20,9 @@ testing and documentation.
 | 25 Dec | ChatGPT | WebSocket implementation | Assisted with connection management, live broadcasting, sequence-based replay and slow-client isolation | Verified live streaming, admin broadcasts and recovery of all 4 missed deliveries |
 | 25 Dec | ChatGPT | Performance testing | Assisted with 50-client load test and correction of database/client clock mismatch | Verified 500/500 receptions, 328.31 ms average latency and 385.15 ms maximum latency |
 | 25 Dec | ChatGPT | Regression testing | Assisted with WebSocket unit tests and verification scripts | Executed full test suite: 58 passed, 1 warning |
+| 25–26 Dec | ChatGPT | Predictions and leaderboard | Assisted with prediction models, deadline enforcement, transactional settlement and ranking logic | Verified 26 prediction tests, live PostgreSQL submission, settlement and leaderboard scoring |
+| 26 Dec | ChatGPT | WebSocket debugging | Identified missing replay function, restored streaming logic and updated mixed-event verification scripts | Verified replay recovery, leaderboard notifications and all 85 automated tests |
+| 26 Dec | ChatGPT | Performance testing | Assisted with regression testing of 50 concurrent WebSocket clients | Verified 500/500 receptions, 317.07 ms average latency and 405.39 ms maximum latency |
 
 ## AI Judgment
 
@@ -27,3 +30,5 @@ testing and documentation.
   use deterministic code rather than LLM-generated values.
 - AI-generated code is reviewed and tested before acceptance.
 - AI commentary and Q&A are designed to use stored match data.
+- Prediction deadlines, bucket scoring, settlement and leaderboard rankings use deterministic backend logic rather than AI.
+- AI-assisted WebSocket changes introduced a missing function that existing tests did not detect. Live testing exposed the issue, which was corrected and covered by a new regression test.

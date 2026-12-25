@@ -1,6 +1,6 @@
 # Krikbuzz Live — System Architecture
 
-## Proposed Architecture
+## Target Architecture (AI and full dashboard planned)
 
 ```mermaid
 flowchart TD
@@ -23,7 +23,7 @@ flowchart TD
 - FastAPI for asynchronous APIs and WebSocket support.
 - PostgreSQL for persistent match data, users, predictions and chat.
 - Deterministic cricket scoring to ensure accurate statistics.
-- Asynchronous AI commentary to avoid blocking live updates.
+- Planned asynchronous AI commentary to avoid blocking live updates.
 - Persistent sequence numbers for WebSocket reconnection and replay.
 - Single backend instance for the initial deployment.
 
@@ -50,14 +50,15 @@ Database schema changes are managed using SQLAlchemy and Alembic.
 
 Initial migration: `d9359d96c58a`
 
-### Planned Tables
+### Additional Tables
 
-- `matches`: Match metadata and current scoreboard state.
-- `balls`: Persistent ball events with increasing sequence numbers.
-- `predictions`: User predictions and awarded points.
-- `chat_messages`: Approved fan chat messages.
+- `matches` and `balls`: Implemented; see Cricket Simulation Architecture below.
+- `predictions`: Implemented; see Predictions and Leaderboard Architecture below.
+- `chat_messages`: Planned.
 
-The leaderboard will be calculated from prediction points rather than maintained as a separate table.
+The leaderboard is calculated from settled prediction points rather than maintained as a separate table.
+
+Migrations: `e8cdb9237fd7` (matches and balls), `cba10b1cf128` (predictions).
 
 ## Authentication and Authorization
 
@@ -89,7 +90,7 @@ flowchart TD
 - Invalid or missing tokens return HTTP 401.
 - Insufficient permissions return HTTP 403.
 - Database credentials and JWT secrets are loaded from environment variables.
-- Row Level Security is enabled on the users table as an additional protection layer.
+- Row Level Security is enabled on the users, matches, balls and predictions tables as an additional protection layer.
 - Backend authorization remains mandatory because privileged database connections may bypass RLS.
 
 ## Testing Strategy
@@ -99,7 +100,7 @@ flowchart TD
 - Manual PostgreSQL integration testing through Swagger.
 - Manual verification of fan and admin access permissions.
 
-Current result: 14 automated tests passed.
+Current result: 85 automated tests passed, with one non-blocking Starlette TestClient deprecation warning.
 
 ## Database and Authentication Trade-offs
 
@@ -121,9 +122,13 @@ Current result: 14 automated tests passed.
 - JWT generation and validation.
 - Signup, login and authenticated profile endpoints.
 - Fan and admin role-based authorization.
-- 14 passing automated backend tests.
+- Persistent cricket simulation and match APIs.
+- Ordered WebSocket broadcasting and reconnect replay.
+- Prediction submission, settlement and current-cycle leaderboard APIs.
+- Real-time leaderboard refresh notifications.
+- 85 passing automated backend tests.
 
-Cricket simulation, WebSocket broadcasting, predictions, chat, AI features and the complete match dashboard remain planned.
+Fan chat, AI features, the complete match dashboard and production deployment remain planned.
 
 ## Cricket Simulation Architecture
 
@@ -198,10 +203,10 @@ delivery sequences.
   one extra run, without free-hit or complex dismissal rules.
 - Unbounded historical retrieval satisfies the required
   API contract but may become expensive as history grows.
-- WebSocket broadcasting and reconnect recovery will be
-  implemented in the next phase.
+- WebSocket broadcasting and reconnect recovery are implemented.
+- Prediction settlement is part of the delivery transaction.
 
-  ## Real-Time Broadcasting Architecture
+## Real-Time Broadcasting Architecture
 
 ```mermaid
 flowchart TD
@@ -211,6 +216,8 @@ flowchart TD
     D --> E[Cricket Engine]
     E --> F[(PostgreSQL)]
     F --> G[Serialized Ball Event]
+    F --> P[Leaderboard refresh notification when applicable]
+    P --> H
     G --> H[WebSocket Connection Manager]
     H --> I[Client Queue 1]
     H --> J[Client Queue 2]
@@ -225,9 +232,9 @@ flowchart TD
 1. The automatic simulator or authorized administrator requests a new delivery.
 2. A shared asynchronous lock serializes delivery generation.
 3. The cricket engine calculates the outcome and updates the match state.
-4. PostgreSQL persists the delivery before broadcasting.
+4. PostgreSQL commits the delivery, match state and any prediction settlement or voiding before broadcasting.
 5. The connection manager distributes the serialized event to independent client queues.
-6. Connected clients receive events in sequence order.
+6. Connected clients receive ball events in sequence order, alongside non-ball leaderboard refresh notifications.
 
 ### Reconnection and Replay
 
@@ -264,6 +271,101 @@ sequenceDiagram
 
 The local backend successfully served 50 simultaneous WebSocket clients, delivering 500 out of 500 expected event receptions with zero missing, duplicate or out-of-order deliveries.
 
-Average observed latency was 328.31 ms, with a maximum of 385.15 ms. All measured receptions satisfied the one-second latency requirement.
+Latest Phase 5 regression load test: average 317.07 ms, median 306.55 ms, P95 387.82 ms, maximum 405.39 ms, 500/500 within one second, zero negative latency samples, duration 25.82 seconds. Measurements use the local backend/client clock and include persistence and broadcasting but exclude waiting for the delivery lock. Reconnection recovered sequences 2192–2195 and continued through 2198. Admin delivery 2205 matched the API response and persisted history after excluding live-only timing metadata.
 
 Production performance and multi-instance broadcasting have not yet been verified.
+
+## Predictions and Leaderboard Architecture
+
+### Data Model: Predictions
+
+| Column | Type | Constraints |
+|---|---|---|
+| id | Integer | Primary key |
+| user_id | Integer | Foreign key to users, indexed |
+| match_id | VARCHAR(50) | Foreign key to matches, indexed |
+| cycle_id | Integer | Positive |
+| innings | Integer | 1 or 2 |
+| over | Integer | 1–20 |
+| bucket | VARCHAR(10) | 0-5, 6-10 or 11+ |
+| status | VARCHAR(20) | pending, settled or void; defaults to pending |
+| points | Integer | 0, 3 or 10; defaults to 0 |
+| actual_runs | Integer | Nullable, nonnegative when present |
+| created_at | Timestamp with timezone | Defaults to current time |
+| settled_at | Timestamp with timezone | Nullable |
+
+A composite unique constraint on user_id, match_id, cycle_id, innings and over prevents duplicate predictions. RLS is enabled. Historical predictions are retained across match cycles.
+
+```mermaid
+erDiagram
+    USERS ||--o{ PREDICTIONS : submits
+    MATCHES ||--o{ PREDICTIONS : contains
+    MATCHES ||--o{ BALLS : contains
+```
+
+### Submission and Locking
+
+```mermaid
+flowchart TD
+    A[Authenticated fan] --> B[Validate request and role]
+    B --> C[Acquire match row lock]
+    C --> D{Live match and correct innings?}
+    D -->|No| E[Reject request]
+    D -->|Yes| F{Duplicate or unavailable over?}
+    F -->|Yes| E
+    F -->|No| G[Insert pending prediction]
+    G --> H[Commit transaction]
+```
+
+The server determines the current cycle and predictable over. Before the first delivery of the current over, that over is open; after any delivery, including a wide or no-ball, only the next over is open if one remains. The same PostgreSQL match row lock is used by prediction submission and delivery generation, preventing a prediction from being accepted after its target over has started. The database uniqueness constraint provides a second safeguard. Duplicate or unavailable predictions return HTTP 409; unauthorized requests return 401 or 403 as appropriate.
+
+### Settlement and Scoring
+
+```mermaid
+flowchart TD
+    A[Persist delivery in transaction] --> B{Over or innings ended?}
+    B -->|Yes| C[Sum runs and extras for target over]
+    C --> D[Settle pending predictions]
+    D --> E{Innings ended?}
+    E -->|Yes| F[Void predictions for unplayed future overs]
+    E -->|No| G[Commit]
+    F --> G
+    B -->|No| G
+    G --> H[Broadcast ball and applicable refresh event]
+```
+
+The actual run total includes extras. A partial final over is settled when an innings ends; predictions for future unplayed overs are voided with zero points. All scoring is deterministic.
+
+| Actual / Predicted | 0-5 | 6-10 | 11+ |
+|---|---:|---:|---:|
+| 0-5 | 10 | 3 | 0 |
+| 6-10 | 3 | 10 | 3 |
+| 11+ | 0 | 3 | 10 |
+
+### Leaderboard and API Contract
+
+- `POST /api/matches/{id}/predictions`: authenticated fans submit `innings`, `over` and `bucket`.
+- `GET /api/matches/{id}/leaderboard`: public current-cycle rankings.
+- Rankings aggregate settled predictions by user, ordered by total points descending, correct predictions descending, then user ID ascending for deterministic ties.
+- Pending and void predictions are excluded. A new match cycle starts a fresh leaderboard without deleting historical predictions.
+
+### Mixed WebSocket Events
+
+Ball events retain their strictly increasing sequence numbers. Leaderboard notifications use the following payload:
+
+```json
+{"type":"leaderboard","match_id":"demo","cycle_id":10,"action":"refresh"}
+```
+
+The notification is an invalidation signal, not the authoritative leaderboard. Clients should fetch the REST leaderboard on receipt and after reconnecting. Non-ball events do not advance the ball sequence and are not independently replayed. Current notification logic conservatively emits refreshes on second-innings deliveries and possible cycle starts, so redundant refreshes are possible; the future frontend can debounce requests.
+
+### Verification and Trade-offs
+
+- 26 automated prediction tests passed, covering authorization, validation, duplicate prevention, first-delivery locking, scoring, settlement, extras, voiding and cycle isolation.
+- One mixed-stream regression test verifies historical replay, duplicate filtering and non-ball event handling.
+- Live PostgreSQL submission and adjacent-bucket settlement (3 points) were verified.
+- Live leaderboard refresh notification and consecutive ball streaming were verified.
+- Full suite: 85 passed, 1 warning in 2.99 seconds.
+- SQLite tests do not establish PostgreSQL row-lock behavior under concurrent prediction stress; that stress test remains pending.
+- The leaderboard is computed on demand rather than cached; this simplifies consistency but may require caching or incremental aggregation at larger scale.
+- The single-instance WebSocket manager and simulator remain deployment constraints. Production latency and multi-instance coordination are unverified.

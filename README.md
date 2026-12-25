@@ -48,7 +48,7 @@ python -c "import secrets; print(secrets.token_hex(32))"
 python -m alembic upgrade head
 ```
 
-10. Verify that Row Level Security (RLS) is enabled on the `users`, `matches` and `balls` tables in Supabase.
+10. Verify that Row Level Security (RLS) is enabled on the `users`, `matches`, `balls` and `predictions` tables in Supabase.
 
 Never commit the `.env` file, database credentials, JWT secrets or API keys to version control.
 
@@ -97,6 +97,8 @@ The frontend currently provides the application foundation and backend connectiv
 | GET | `/api/matches` | Public | Retrieve available matches and current scores |
 | GET | `/api/matches/{id}/balls?since=0` | Public | Retrieve historical deliveries after a sequence number |
 | POST | `/api/matches/{id}/simulate` | Admin only | Manually generate, persist and broadcast a delivery |
+| POST | `/api/matches/{id}/predictions` | Fan bearer token | Submit an upcoming-over prediction |
+| GET | `/api/matches/{id}/leaderboard` | Public | Retrieve current-cycle rankings |
 | WS | `/ws?matchId=demo&since=0` | Public | Replay missed deliveries and stream live events |
 
 Interactive API documentation is available at `/docs`.
@@ -253,6 +255,28 @@ During restart verification, the match sequence remained at 849 while the server
 
 Production performance has not yet been verified. Local WebSocket latency results are documented below.
 
+## Predictions and Leaderboard
+
+- Authenticated fans predict the total runs in an upcoming over using the buckets `0-5`, `6-10` and `11+`.
+- Only one prediction per fan, match cycle, innings and over is permitted.
+- Predictions lock on the first delivery of the target over, including an illegal delivery.
+- PostgreSQL row-level locking coordinates prediction submission with delivery generation.
+- Settlement is automatic and transactional: 10 points for an exact bucket, 3 for an adjacent bucket and 0 otherwise.
+- Runs and extras count towards the actual over total. A played partial over is settled when the innings ends; predictions for unplayed overs are voided.
+- Rankings include settled predictions in the current cycle, ordered by points, correct predictions and user ID. Historical predictions remain stored.
+
+Example authenticated request to `POST /api/matches/demo/predictions`:
+
+```json
+{"innings": 1, "over": 2, "bucket": "6-10"}
+```
+
+The innings and over must match the currently open prediction window; the values above are illustrative. Successful submission returns HTTP 201. Duplicate or closed-window predictions return HTTP 409.
+
+Retrieve rankings using `GET /api/matches/demo/leaderboard`. WebSocket events of type `leaderboard` notify clients to refresh rankings. These notifications do not advance ball sequence numbers and are not replayed; clients should fetch rankings again after reconnecting.
+
+Live PostgreSQL submission, settlement, adjacent-bucket scoring (3 points), leaderboard retrieval and mixed-event broadcasting have been verified. The prediction and leaderboard frontend remains pending.
+
 ## Real-Time WebSocket Streaming
 
 Connect to the local backend using:
@@ -281,16 +305,16 @@ A controlled local test used 50 simultaneous WebSocket clients and 10 consecutiv
 | Expected event receptions | 500 |
 | Actual event receptions | 500 |
 | Delivery success rate | 100% |
-| Average latency | 328.31 ms |
-| Median latency | 325.06 ms |
-| P95 latency | 368.70 ms |
-| Maximum latency | 385.15 ms |
+| Average latency | 317.07 ms |
+| Median latency | 306.55 ms |
+| P95 latency | 387.82 ms |
+| Maximum latency | 405.39 ms |
 | Receptions within one second | 500/500 |
 | Missing deliveries | 0 |
 | Duplicate deliveries | 0 |
 | Out-of-order deliveries | 0 |
 | Negative latency samples | 0 |
-| Total test duration | 25.21 seconds |
+| Total test duration | 25.82 seconds |
 
 Latency was measured from the start of delivery generation after acquiring the delivery lock to client reception, including database persistence, serialization and broadcasting. An initial test using the database clock produced invalid negative latency samples; the corrected test uses the same machine clock for the backend and clients. These are local results with a remote PostgreSQL database, not production performance guarantees.
 
@@ -305,7 +329,7 @@ Latency was measured from the start of delivery generation after acquiring the d
 | Sequence gaps | 0 |
 | Duplicate deliveries | 0 |
 
-The client recovered sequences 1435–1438 and continued receiving sequences 1439–1441 in order.
+The client recovered sequences 2192–2195 and continued receiving sequences 2196–2198 in order.
 
 ### Reproducing Network Tests
 
@@ -316,9 +340,10 @@ python verify_websocket.py
 python verify_reconnection.py
 python verify_admin_broadcast.py
 python verify_websocket_load.py
+python verify_leaderboard_broadcast.py
 ```
 
-The admin verification script expects an administrator account with email `admin@example.com` and prompts securely for its password. Provision that account or adjust the script email for your own administrator. These network tests use the running demo match and its configured database; the admin test generates a real simulated delivery. The admin script has been updated to account for live timing metadata, but its post-update rerun has not yet been confirmed.
+The admin verification script expects an administrator account with email `admin@example.com` and prompts securely for its password. Provision that account or adjust the script email for your own administrator. These network tests use the running demo match and its configured database; the admin test generates a real simulated delivery. All four original scripts passed again after being updated to ignore non-ball events. The leaderboard broadcast script also passed, receiving five consecutive balls and a leaderboard notification.
 
 ## Testing
 
@@ -330,13 +355,13 @@ From the backend folder with the virtual environment active and the environment 
 python -m pytest -v
 ```
 
-Automated authentication and match API tests use an isolated in-memory SQLite database to avoid modifying actual Supabase data.
+Automated authentication, match API and prediction tests use an isolated in-memory SQLite database to avoid modifying actual Supabase data.
 
 Cricket engine tests use predetermined delivery outcomes to verify scoring logic, innings transitions, match completion and sequence preservation.
 
 The continuous simulator is disabled during automated API testing to ensure predictable and isolated test execution.
 
-PostgreSQL-specific concurrency and persistence behaviour are verified separately through manual integration tests.
+PostgreSQL delivery concurrency and persistence are verified separately through manual integration tests. Concurrent prediction submission stress testing remains pending.
 
 ### Frontend Build
 
@@ -360,12 +385,14 @@ npm run build
 | Cricket engine | 25 | 25 |
 | Match APIs and admin simulation | 11 | 11 |
 | WebSocket connection manager | 8 | 8 |
-| **Total** | **58** | **58** |
+| Predictions and leaderboard | 26 | 26 |
+| WebSocket stream regression | 1 | 1 |
+| **Total** | **85** | **85** |
 
 Latest test execution:
 
 ```text
-58 passed, 1 warning in 2.48s
+85 passed, 1 warning in 2.99s
 ```
 
 ### Manual Integration Verification
@@ -389,14 +416,17 @@ Latest test execution:
 - Admin-only manual simulation: Passed
 - Live WebSocket streaming: Passed
 - Reconnection and recovery of four missed deliveries: Passed
-- Admin broadcast and persisted payload comparison: Passed (before timing metadata was added)
+- Admin broadcast and persisted payload comparison: Passed (including live timing metadata)
 - Local 50-client load test: Passed (500/500 receptions)
+- Live prediction submission and settlement: Passed
+- Adjacent-bucket scoring and leaderboard retrieval: Passed
+- Real-time leaderboard notifications and ball sequence continuity: Passed
 
 ### Known Testing Issue
 
 A non-blocking Starlette TestClient deprecation warning related to `httpx` is present.
 
-All 58 automated tests pass despite this warning.
+All 85 automated tests pass despite this warning.
 
 ## Feature Status
 
@@ -439,7 +469,10 @@ All 58 automated tests pass despite this warning.
 - [ ] Live scoreboard frontend
 - [x] WebSocket broadcasting
 - [x] WebSocket reconnection and missed-event replay
-- [ ] Predictions and leaderboard
+- [x] Predictions and leaderboard backend
+- [x] Prediction deadline enforcement and automatic settlement
+- [x] Real-time leaderboard refresh notifications
+- [ ] Predictions and leaderboard frontend
 - [ ] Moderated fan chat
 
 ### AI Features
@@ -467,9 +500,11 @@ All 58 automated tests pass despite this warning.
 - Manual match simulation requires administrator privileges.
 - Duplicate email addresses are prevented through database constraints.
 - Duplicate delivery sequences are prevented through database constraints.
+- Duplicate predictions are prevented through database constraints and server-side validation.
+- Prediction submission and settlement coordinate through match row locking.
 - PostgreSQL row-level locking protects concurrent match updates.
 - Match state and delivery records are committed together in a transaction.
-- Row Level Security is enabled on the `users`, `matches` and `balls` tables.
+- Row Level Security is enabled on the `users`, `matches`, `balls` and `predictions` tables.
 - Database access is performed through the backend, which enforces authentication and authorization independently of RLS.
 - API inputs are validated using Pydantic and FastAPI.
 - Automated API tests use an isolated database.
@@ -482,7 +517,9 @@ All 58 automated tests pass despite this warning.
 - Ball history retrieval returns all deliveries after the requested sequence number. Large historical responses may become expensive as the database grows.
 - Live WebSocket events include `generated_at` timing metadata; historical events do not.
 - Production scalability and deployed delivery latency have not yet been verified. Local latency measurements use a shared backend/client clock and exclude time waiting for the delivery lock.
-- Predictions, leaderboard, fan chat and AI integration are pending.
+- Concurrent prediction submission has not been stress-tested against PostgreSQL.
+- Leaderboard notifications are not replayed; clients must refresh rankings after reconnection.
+- Fan chat and AI integration are pending.
 - The complete frontend match dashboard and production deployment are pending.
 
 ## AI Usage
@@ -491,7 +528,7 @@ AI tools are used to assist with project planning, implementation, debugging, te
 
 AI-assisted code is reviewed and verified through manual integration tests and automated tests.
 
-Core cricket scoring and authorization use deterministic logic rather than LLM-generated decisions. Prediction scoring will follow the same approach.
+Core cricket scoring and authorization use deterministic logic rather than LLM-generated decisions. Prediction deadlines, settlement, scoring and leaderboard rankings also use deterministic backend logic. Live testing identified a missing replay function after an AI-assisted edit; the function was restored and a regression test added.
 
 AI will be used for language-based features such as commentary, chat moderation and grounded match Q&A rather than authoritative cricket calculations.
 

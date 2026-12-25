@@ -1,3 +1,4 @@
+
 import asyncio
 import json
 
@@ -9,6 +10,22 @@ import websockets
 
 BASE_URL = "http://127.0.0.1:8000"
 WS_URL = "ws://127.0.0.1:8000/ws"
+
+
+async def receive_ball(websocket):
+
+    async with asyncio.timeout(10):
+
+        while True:
+
+            raw = await websocket.recv()
+
+            message = json.loads(raw)
+
+            if message.get("type") != "ball":
+                continue
+
+            return message
 
 
 async def main():
@@ -75,15 +92,12 @@ async def main():
 
             while last_seq < target_seq:
 
-                raw = await asyncio.wait_for(
-                    websocket.recv(),
-                    timeout=10,
+                ball = await receive_ball(websocket)
+
+                assert ball["seq"] == last_seq + 1, (
+                    f"Expected {last_seq + 1}, "
+                    f"received {ball['seq']}"
                 )
-
-                ball = json.loads(raw)
-
-                assert ball["type"] == "ball"
-                assert ball["seq"] == last_seq + 1
 
                 last_seq = ball["seq"]
 

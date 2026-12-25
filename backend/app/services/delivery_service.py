@@ -39,6 +39,42 @@ def persist_delivery(
     with SessionLocal() as session:
         return generate(session)
 
+def broadcast_leaderboard_update(
+    match_id: str,
+    ball: BallResponse,
+) -> None:
+
+    over_completed = (
+        ball.is_legal
+        and ball.legal_balls % 6 == 0
+    )
+
+    innings_may_have_ended = (
+        ball.total_wickets == 10
+        or ball.innings == 2
+    )
+
+    new_cycle_started = (
+        ball.innings == 1
+        and ball.over == 1
+        and ball.ball_number == 1
+    )
+
+    if (
+        over_completed
+        or innings_may_have_ended
+        or new_cycle_started
+    ):
+
+        manager.broadcast(
+            match_id,
+            {
+                "type": "leaderboard",
+                "match_id": match_id,
+                "cycle_id": ball.cycle_id,
+                "action": "refresh",
+            },
+        )
 
 async def generate_and_broadcast(
     lock: asyncio.Lock,
@@ -59,9 +95,11 @@ async def generate_and_broadcast(
         )
 
         try:
+
             ball = await asyncio.shield(task)
 
         except asyncio.CancelledError:
+
             ball = await task
 
             message = ball.model_dump(mode="json")
@@ -72,6 +110,11 @@ async def generate_and_broadcast(
 
             manager.broadcast(match_id, message)
 
+            broadcast_leaderboard_update(
+                match_id,
+                ball,
+            )
+
             raise
 
         message = ball.model_dump(mode="json")
@@ -81,5 +124,10 @@ async def generate_and_broadcast(
         )
 
         manager.broadcast(match_id, message)
+
+        broadcast_leaderboard_update(
+            match_id,
+            ball,
+        )
 
         return ball

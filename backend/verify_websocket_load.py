@@ -1,3 +1,4 @@
+
 import asyncio
 import json
 import time
@@ -35,17 +36,25 @@ async def get_latest_sequence():
         return match["last_seq"]
 
 
-async def connect_client():
+async def receive_ball(websocket):
 
-    seq = await get_latest_sequence()
+    async with asyncio.timeout(15):
 
-    websocket = await websockets.connect(
-        f"{WS_URL}?matchId=demo&since={seq}",
-        open_timeout=30,
-        max_queue=256,
-    )
+        while True:
 
-    return websocket, seq
+            raw = await websocket.recv()
+
+            # Record receipt time before JSON parsing.
+            received_at = datetime.now(timezone.utc)
+
+            message = json.loads(raw)
+
+            # Ignore non-ball events without affecting
+            # sequence tracking or latency measurements.
+            if message.get("type") != "ball":
+                continue
+
+            return message, received_at
 
 
 async def receive_deliveries(
@@ -60,16 +69,9 @@ async def receive_deliveries(
 
     while len(sequences) < BALL_COUNT:
 
-        raw = await asyncio.wait_for(
-            websocket.recv(),
-            timeout=15,
+        ball, received_at = await receive_ball(
+            websocket
         )
-
-        received_at = datetime.now(timezone.utc)
-
-        ball = json.loads(raw)
-
-        assert ball["type"] == "ball"
 
         seq = ball["seq"]
 
@@ -86,8 +88,13 @@ async def receive_deliveries(
         if seq <= start_seq:
             continue
 
+        assert "generated_at" in ball, (
+            f"Client {client_id}: "
+            "Missing generation timestamp"
+        )
+
         generated_at = datetime.fromisoformat(
-        ball["generated_at"].replace("Z", "+00:00")
+            ball["generated_at"].replace("Z", "+00:00")
         )
 
         latency = (
@@ -273,7 +280,7 @@ async def main():
         assert received_events == expected_events
 
         assert negative_latencies == 0, (
-            "Possible database/client clock mismatch"
+            "Possible server/client clock mismatch"
         )
 
         assert within_limit == expected_events, (

@@ -1,3 +1,4 @@
+
 import asyncio
 import json
 
@@ -30,21 +31,24 @@ async def get_latest_sequence():
 
 async def receive_ball(websocket, last_seq):
 
-    raw_message = await asyncio.wait_for(
-        websocket.recv(),
-        timeout=10,
-    )
+    async with asyncio.timeout(10):
 
-    ball = json.loads(raw_message)
+        while True:
 
-    assert ball["type"] == "ball"
+            raw_message = await websocket.recv()
 
-    assert ball["seq"] == last_seq + 1, (
-        f"Expected {last_seq + 1}, "
-        f"received {ball['seq']}"
-    )
+            ball = json.loads(raw_message)
 
-    return ball
+            # Ignore leaderboard, chat and other events.
+            if ball.get("type") != "ball":
+                continue
+
+            assert ball["seq"] == last_seq + 1, (
+                f"Expected {last_seq + 1}, "
+                f"received {ball['seq']}"
+            )
+
+            return ball
 
 
 async def main():

@@ -1,3 +1,4 @@
+
 import asyncio
 
 from contextlib import suppress
@@ -65,13 +66,29 @@ async def send_event(
     message: dict,
 ) -> None:
 
+    event_type = message.get("type")
+
+    # Non-ball events do not affect ball sequence tracking.
+    if event_type != "ball":
+
+        await asyncio.wait_for(
+            connection.websocket.send_json(message),
+            timeout=SEND_TIMEOUT,
+        )
+
+        return
+
     seq = message["seq"]
 
+    # Ignore duplicate deliveries.
     if seq <= connection.last_seq:
         return
 
+    # Detect missing or out-of-order deliveries.
     if seq != connection.last_seq + 1:
-        raise RuntimeError("Delivery sequence gap detected")
+        raise RuntimeError(
+            "Delivery sequence gap detected"
+        )
 
     await asyncio.wait_for(
         connection.websocket.send_json(message),
@@ -86,12 +103,13 @@ async def replay_and_stream(
     watermark: int,
 ) -> None:
 
-    # Replay historical deliveries first.
-
+    # Phase 1: Replay missed deliveries from PostgreSQL.
     while connection.last_seq < watermark:
 
         if connection.overflowed:
-            raise RuntimeError("Client queue overflow")
+            raise RuntimeError(
+                "Client queue overflow during replay"
+            )
 
         batch = await asyncio.to_thread(
             get_replay_batch,
@@ -101,33 +119,49 @@ async def replay_and_stream(
         )
 
         if not batch:
-            raise RuntimeError("Missing historical deliveries")
+            raise RuntimeError(
+                "Missing historical deliveries"
+            )
 
         for message in batch:
 
             if connection.overflowed:
-                raise RuntimeError("Client queue overflow")
+                raise RuntimeError(
+                    "Client queue overflow during replay"
+                )
 
-            await send_event(connection, message)
+            await send_event(
+                connection,
+                message,
+            )
 
-    # Switch to live delivery streaming.
-
+    # Phase 2: Stream live events from the client queue.
     while True:
 
         if connection.overflowed:
-            raise RuntimeError("Client queue overflow")
+            raise RuntimeError(
+                "Client queue overflow"
+            )
 
         message = await connection.queue.get()
 
         if connection.overflowed:
-            raise RuntimeError("Client queue overflow")
+            raise RuntimeError(
+                "Client queue overflow"
+            )
 
-        await send_event(connection, message)
+        await send_event(
+            connection,
+            message,
+        )
 
 
-async def watch_disconnect(websocket: WebSocket) -> None:
+async def watch_disconnect(
+    websocket: WebSocket,
+) -> None:
 
     while True:
+
         message = await websocket.receive()
 
         if message["type"] == "websocket.disconnect":
@@ -143,6 +177,7 @@ async def websocket_endpoint(websocket: WebSocket):
     )
 
     try:
+
         since = int(
             websocket.query_params.get("since", "0")
         )
@@ -151,6 +186,7 @@ async def websocket_endpoint(websocket: WebSocket):
             raise ValueError
 
     except ValueError:
+
         await websocket.close(code=1008)
         return
 
@@ -174,6 +210,7 @@ async def websocket_endpoint(websocket: WebSocket):
         )
 
         if watermark is None or since > watermark:
+
             await websocket.close(code=1008)
             return
 
@@ -190,7 +227,10 @@ async def websocket_endpoint(websocket: WebSocket):
             watch_disconnect(websocket)
         )
 
-        tasks = {sender_task, receiver_task}
+        tasks = {
+            sender_task,
+            receiver_task,
+        }
 
         done, pending = await asyncio.wait(
             tasks,
@@ -204,7 +244,12 @@ async def websocket_endpoint(websocket: WebSocket):
         pass
 
     except (RuntimeError, TimeoutError):
-        with suppress(RuntimeError, WebSocketDisconnect):
+
+        with suppress(
+            RuntimeError,
+            WebSocketDisconnect,
+        ):
+
             await websocket.close(code=1013)
 
     finally:
@@ -213,10 +258,12 @@ async def websocket_endpoint(websocket: WebSocket):
             manager.disconnect(connection)
 
         for task in tasks:
+
             if not task.done():
                 task.cancel()
 
         if tasks:
+
             await asyncio.gather(
                 *tasks,
                 return_exceptions=True,

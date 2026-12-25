@@ -4,6 +4,11 @@ from sqlalchemy.exc import IntegrityError
 from app.models.match import Match
 from sqlalchemy import select
 
+from app.services.prediction_service import (
+    settle_over_predictions,
+    void_future_predictions,
+)
+
 from app.models.ball import Ball
 
 from app.services.cricket_engine import (
@@ -60,8 +65,9 @@ def simulate_ball(
     match_id: str = DEMO_MATCH_ID,
     outcome: DeliveryOutcome | None = None,
 ) -> Ball:
+
     try:
-        # Lock the match row until the transaction finishes.
+
         match = db.scalar(
             select(Match)
             .where(Match.id == match_id)
@@ -72,25 +78,44 @@ def simulate_ball(
         if match is None:
             raise ValueError("Match not found")
 
-        # Start a new cycle if the previous match ended.
         if match.status == "completed":
             reset_completed_match(match)
 
-        # Generate an outcome unless one was supplied.
         if outcome is None:
             outcome = generate_delivery()
 
-        # Calculate the score and construct the ball event.
+        previous_innings = match.innings
+
         ball = apply_delivery(match, outcome)
 
-        # Handle innings transitions and match completion.
+        over_completed = (
+            ball.is_legal
+            and ball.legal_balls % 6 == 0
+        )
+
         handle_match_progression(match)
 
-        # Save the delivery and updated match together.
+        innings_completed = (
+            match.innings != previous_innings
+            or match.status == "completed"
+        )
+
         db.add(ball)
+
+        db.flush()
+
+        if over_completed or innings_completed:
+
+            settle_over_predictions(db, ball)
+
+        if innings_completed:
+
+            void_future_predictions(db, ball)
+
         db.commit()
 
     except Exception:
+
         db.rollback()
         raise
 
