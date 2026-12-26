@@ -21,6 +21,9 @@ import Scoreboard from "./components/Scoreboard";
 import BallFeed from "./components/BallFeed";
 import AuthModal from "./components/AuthModal";
 
+import PredictionPanel from "./components/PredictionPanel";
+import Leaderboard from "./components/Leaderboard";
+
 export default function App() {
   const {
     match,
@@ -28,6 +31,7 @@ export default function App() {
     loading,
     error,
     connection,
+    leaderboardVersion,
     retry,
   } = useMatch("demo");
 
@@ -286,17 +290,37 @@ export default function App() {
               </section>
             )}
 
-            {/* Live match dashboard */}
+           {/* Live match dashboard */}
             <div className="grid items-start gap-6 lg:grid-cols-2">
-              <Scoreboard
-                match={match}
-                connection={connection}
-              />
+              {/* Left column */}
+              <div className="min-w-0 space-y-6">
+                <Scoreboard
+                  match={match}
+                  connection={connection}
+                />
 
-              <BallFeed
-                balls={balls}
-                match={match}
-              />
+                <PredictionPanel
+                  match={match}
+                  balls={balls}
+                  auth={auth}
+                  connection={connection}
+                  onLogin={() => setShowAuth(true)}
+                />
+              </div>
+
+              {/* Right column */}
+              <div className="min-w-0 space-y-6">
+                <BallFeed
+                  balls={balls}
+                  match={match}
+                />
+
+                <Leaderboard
+                  match={match}
+                  auth={auth}
+                  leaderboardVersion={leaderboardVersion}
+                />
+              </div>
             </div>
           </>
         )}
