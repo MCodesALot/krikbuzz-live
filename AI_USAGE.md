@@ -29,6 +29,8 @@ testing and documentation.
 | 26 Dec | ChatGPT | Commentary architecture | Assisted with model benchmarking, quota analysis and AI-selected commentary phrases | Verified all nine delivery categories and 10/10 live commentary events with database persistence |
 | 26 Dec | ChatGPT | Grounded match Q&A | Assisted with intent classification, controlled SQL queries, deterministic answers and rate limiting | Verified 26 automated Q&A tests and three live Gemini questions with 0.95s average response time |
 | 26 Dec | ChatGPT | Integration and regression testing | Assisted with background AI initialization, debugging and verification scripts | Verified all 138 automated tests passed |
+| 26 Dec | ChatGPT | Live frontend dashboard | Assisted with API integration, scoreboard, ball feed and WebSocket reconnection | Verified live updates, automatic reconnection and missed-delivery recovery |
+| 26 Dec | ChatGPT | Frontend authentication | Assisted with authentication hook, accessible login/signup modal, JWT persistence and admin controls | Passed all six manual authentication integration tests |
 
 ## AI Judgment
 
@@ -47,3 +49,5 @@ testing and documentation.
 - Kept commentary initialization independent of the live simulator, with deterministic fallback phrases.
 - Restricted Q&A AI usage to allowlisted intent classification. All scores, statistics and answers are calculated from stored match data.
 - Used mocked AI responses for automated testing and real Gemini requests for integration verification.
+- Verified frontend WebSocket recovery by forcing a disconnection and checking missed-delivery replay. Removed temporary debugging code after testing.
+- Used localStorage for JWT persistence to simplify the prototype, while retaining server-side token validation and role enforcement.
