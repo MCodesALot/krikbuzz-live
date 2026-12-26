@@ -32,6 +32,7 @@ testing and documentation.
 | 26 Dec | ChatGPT | Live frontend dashboard | Assisted with API integration, scoreboard, ball feed and WebSocket reconnection | Verified live updates, automatic reconnection and missed-delivery recovery |
 | 26 Dec | ChatGPT | Frontend authentication | Assisted with authentication hook, accessible login/signup modal, JWT persistence and admin controls | Passed all six manual authentication integration tests |
 | 26 Dec | ChatGPT | Predictions and leaderboard UI | Assisted with cycle-aware prediction controls, duplicate handling and event-driven leaderboard updates | Passed all six UI checks and six end-to-end integration tests, including two-browser ranking updates |
+| 26 Dec | ChatGPT | Real-time fan chat UI | Assisted with WebSocket event buffering, chat history recovery, message deduplication and moderation feedback | Passed all six UI checks and six integration tests, including two-browser messaging, moderation and rate limiting |
 
 ## AI Judgment
 
@@ -53,3 +54,5 @@ testing and documentation.
 - Verified frontend WebSocket recovery by forcing a disconnection and checking missed-delivery replay. Removed temporary debugging code after testing.
 - Used localStorage for JWT persistence to simplify the prototype, while retaining server-side token validation and role enforcement.
 - Kept prediction eligibility, duplicate prevention, scoring and ranking authoritative on the backend. Frontend validation improves usability but does not replace server-side enforcement.
+- Used bounded chat buffers and database message IDs to prevent duplicate messages and unlimited frontend memory growth.
+- Kept AI moderation and rate limiting on the backend. Messages are displayed only after server approval, and recent history is recovered through the API.

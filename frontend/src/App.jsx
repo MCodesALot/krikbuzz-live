@@ -1,4 +1,3 @@
-
 import { useState } from "react";
 import {
   Activity,
@@ -23,6 +22,7 @@ import AuthModal from "./components/AuthModal";
 
 import PredictionPanel from "./components/PredictionPanel";
 import Leaderboard from "./components/Leaderboard";
+import FanChat from "./components/FanChat";
 
 export default function App() {
   const {
@@ -32,6 +32,8 @@ export default function App() {
     error,
     connection,
     leaderboardVersion,
+    chatEvents,
+    reconnectVersion,
     retry,
   } = useMatch("demo");
 
@@ -304,6 +306,15 @@ export default function App() {
                   balls={balls}
                   auth={auth}
                   connection={connection}
+                  onLogin={() => setShowAuth(true)}
+                />
+
+                <FanChat
+                  match={match}
+                  auth={auth}
+                  connection={connection}
+                  chatEvents={chatEvents}
+                  reconnectVersion={reconnectVersion}
                   onLogin={() => setShowAuth(true)}
                 />
               </div>

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, getWebSocketUrl } from "../services/api";
 
 const MAX_BALLS = 50;
+const MAX_CHAT_EVENTS = 100;
 
 export function useMatch(matchId = "demo") {
   const [match, setMatch] = useState(null);
@@ -11,7 +12,7 @@ export function useMatch(matchId = "demo") {
   const [error, setError] = useState(null);
   const [connection, setConnection] = useState("connecting");
   const [leaderboardVersion, setLeaderboardVersion] = useState(0);
-  const [chatEvent, setChatEvent] = useState(null);
+  const [chatEvents, setChatEvents] = useState([]);
   const [reconnectVersion, setReconnectVersion] = useState(0);
   const [retryVersion, setRetryVersion] = useState(0);
 
@@ -176,7 +177,19 @@ export function useMatch(matchId = "demo") {
               break;
 
             case "chat":
-              setChatEvent(message);
+              setChatEvents((previous) => {
+                if (
+                  previous.some(
+                    (item) => item.id === message.id
+                  )
+                ) {
+                  return previous;
+                }
+
+                return [...previous, message].slice(
+                  -MAX_CHAT_EVENTS
+                );
+              });
               break;
 
             default:
@@ -215,7 +228,7 @@ export function useMatch(matchId = "demo") {
       setError(null);
       setMatch(null);
       setBalls([]);
-      setChatEvent(null);
+      setChatEvents([]);
       setConnection("connecting");
 
       matchRef.current = null;
@@ -293,7 +306,7 @@ export function useMatch(matchId = "demo") {
     error,
     connection,
     leaderboardVersion,
-    chatEvent,
+    chatEvents,
     reconnectVersion,
     retry,
   };
