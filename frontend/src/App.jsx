@@ -23,6 +23,7 @@ import AuthModal from "./components/AuthModal";
 import PredictionPanel from "./components/PredictionPanel";
 import Leaderboard from "./components/Leaderboard";
 import FanChat from "./components/FanChat";
+import AskMatch from "./components/AskMatch";
 
 export default function App() {
   const {
@@ -330,6 +331,12 @@ export default function App() {
                   match={match}
                   auth={auth}
                   leaderboardVersion={leaderboardVersion}
+                />
+
+                <AskMatch
+                  match={match}
+                  auth={auth}
+                  onLogin={() => setShowAuth(true)}
                 />
               </div>
             </div>

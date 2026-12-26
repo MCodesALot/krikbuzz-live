@@ -33,6 +33,7 @@ testing and documentation.
 | 26 Dec | ChatGPT | Frontend authentication | Assisted with authentication hook, accessible login/signup modal, JWT persistence and admin controls | Passed all six manual authentication integration tests |
 | 26 Dec | ChatGPT | Predictions and leaderboard UI | Assisted with cycle-aware prediction controls, duplicate handling and event-driven leaderboard updates | Passed all six UI checks and six end-to-end integration tests, including two-browser ranking updates |
 | 26 Dec | ChatGPT | Real-time fan chat UI | Assisted with WebSocket event buffering, chat history recovery, message deduplication and moderation feedback | Passed all six UI checks and six integration tests, including two-browser messaging, moderation and rate limiting |
+| 26 Dec | ChatGPT | Ask the Match frontend | Assisted with Q&A interface, suggested questions, loading states, rate-limit feedback and user-specific history | Passed all six UI checks and six integration tests, including factual grounding, unsupported questions and prompt injection resistance |
 
 ## AI Judgment
 
@@ -56,3 +57,6 @@ testing and documentation.
 - Kept prediction eligibility, duplicate prevention, scoring and ranking authoritative on the backend. Frontend validation improves usability but does not replace server-side enforcement.
 - Used bounded chat buffers and database message IDs to prevent duplicate messages and unlimited frontend memory growth.
 - Kept AI moderation and rate limiting on the backend. Messages are displayed only after server approval, and recent history is recovered through the API.
+- Used AI for question intent classification while keeping factual answers deterministic and grounded in recorded match data.
+- Tested an unsupported player-statistics question and a prompt injection attempt to verify that fabricated match facts were not returned.
+- Limited frontend Q&A history to ten exchanges and isolated displayed history by authenticated user.
