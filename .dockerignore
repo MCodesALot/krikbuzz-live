@@ -1,0 +1,45 @@
+# Sensitive environment configuration
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Git metadata
+.git
+.gitignore
+**/.git
+
+# Python virtual environments
+**/.venv
+**/venv
+
+# Python caches
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/.pytest_cache
+**/.coverage
+**/htmlcov
+
+# Node.js dependencies and local builds
+**/node_modules
+**/dist
+**/.vite
+
+# Local databases
+**/*.db
+**/*.sqlite3
+
+# IDE configuration
+**/.vscode
+**/.idea
+
+# Logs and operating system files
+**/*.log
+**/.DS_Store
+**/Thumbs.db
+
+# Project documentation
+README.md
+ARCHITECTURE.md
+AI_USAGE.md

@@ -35,6 +35,7 @@ testing and documentation.
 | 26 Dec | ChatGPT | Real-time fan chat UI | Assisted with WebSocket event buffering, chat history recovery, message deduplication and moderation feedback | Passed all six UI checks and six integration tests, including two-browser messaging, moderation and rate limiting |
 | 26 Dec | ChatGPT | Ask the Match frontend | Assisted with Q&A interface, suggested questions, loading states, rate-limit feedback and user-specific history | Passed all six UI checks and six integration tests, including factual grounding, unsupported questions and prompt injection resistance |
 | 27 Dec | ChatGPT | Frontend quality assurance | Guided responsive layout testing, accessibility verification and regression testing | Passed 10 responsiveness checks across five viewport sizes, 8 accessibility checks, ESLint, production build and all 138 backend tests |
+| 27 Dec | ChatGPT | Production deployment configuration | Assisted with same-origin frontend serving, multi-stage Docker configuration and Docker build exclusions | Passed 10 local production serving checks, Git exclusion checks and all 138 regression tests; cloud Docker build pending |
 
 ## AI Judgment
 
@@ -64,3 +65,7 @@ testing and documentation.
 - Verified the existing responsive layout before making unnecessary design changes.
 - Validated keyboard navigation, focus visibility, modal accessibility and browser zoom manually.
 - Ran frontend linting, production compilation and the complete backend regression suite before deployment.
+- Selected a single-service deployment to simplify WebSocket connectivity and avoid cross-origin configuration.
+- Configured a single backend worker to prevent multiple independent simulators.
+- Excluded credentials and local dependencies from the Docker build context.
+- Selected free hosting due to budget constraints, acknowledging the inactivity-based sleeping limitation.

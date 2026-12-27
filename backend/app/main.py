@@ -1,5 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
 
 from fastapi import FastAPI
 
@@ -70,6 +72,23 @@ def create_app(enable_simulator: bool = True) -> FastAPI:
     @app.get("/api/health")
     async def health_check():
         return {"status": "ok"}
+
+        # Serve the compiled React frontend when available.
+    frontend_dist = (
+        Path(__file__).resolve().parents[2]
+        / "frontend"
+        / "dist"
+    )
+
+    if frontend_dist.is_dir():
+        app.mount(
+            "/",
+            StaticFiles(
+                directory=str(frontend_dist),
+                html=True,
+            ),
+            name="frontend",
+        )
 
     return app
 
