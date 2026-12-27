@@ -1,6 +1,6 @@
 # Krikbuzz Live — System Architecture
 
-## System Architecture (backend implemented; full dashboard planned)
+## System Architecture (implemented and deployed)
 
 ```mermaid
 flowchart TD
@@ -106,7 +106,7 @@ flowchart TD
 - Manual PostgreSQL integration testing through Swagger.
 - Manual verification of fan and admin access permissions.
 
-Current result: 138 automated tests passed in 4.48 seconds, with no warnings reported. Chat and Q&A API tests use isolated SQLite and mocked AI responses; live Gemini and PostgreSQL integration is verified separately.
+Final post-deployment-configuration local regression: 138 automated tests passed in 5.31 seconds, with no warnings reported. Chat and Q&A API tests use isolated SQLite and mocked AI responses; live Gemini and PostgreSQL integration is verified separately.
 
 ## Database and Authentication Trade-offs
 
@@ -139,7 +139,7 @@ Current result: 138 automated tests passed in 4.48 seconds, with no warnings rep
 - Grounded match Q&A with allowlisted intents and deterministic answers.
 - 138 passing automated backend tests.
 
-The complete match dashboard and production deployment remain planned. Fresh per-ball LLM inference is not implemented.
+The complete match dashboard and single-instance production deployment are implemented and manually verified. Fresh per-ball LLM inference is not implemented.
 
 ## Cricket Simulation Architecture
 
@@ -285,7 +285,7 @@ The local backend successfully served 50 simultaneous WebSocket clients, deliver
 
 Latest Phase 5 regression load test: average 317.07 ms, median 306.55 ms, P95 387.82 ms, maximum 405.39 ms, 500/500 within one second, zero negative latency samples, duration 25.82 seconds. Measurements use the local backend/client clock and include persistence and broadcasting but exclude waiting for the delivery lock. Reconnection recovered sequences 2192–2195 and continued through 2198. Admin delivery 2205 matched the API response and persisted history after excluding live-only timing metadata.
 
-Production performance and multi-instance broadcasting have not yet been verified.
+Production single-instance load testing is documented below. Multi-instance broadcasting has not been implemented or verified.
 
 ## Predictions and Leaderboard Architecture
 
@@ -369,7 +369,7 @@ Ball events retain their strictly increasing sequence numbers. Leaderboard notif
 {"type":"leaderboard","match_id":"demo","cycle_id":10,"action":"refresh"}
 ```
 
-The notification is an invalidation signal, not the authoritative leaderboard. Clients should fetch the REST leaderboard on receipt and after reconnecting. Non-ball events do not advance the ball sequence and are not independently replayed. Current notification logic conservatively emits refreshes on second-innings deliveries and possible cycle starts, so redundant refreshes are possible; the future frontend can debounce requests.
+The notification is an invalidation signal, not the authoritative leaderboard. Clients should fetch the REST leaderboard on receipt and after reconnecting. Non-ball events do not advance the ball sequence and are not independently replayed. Current notification logic conservatively emits refreshes on second-innings deliveries and possible cycle starts, so redundant refreshes are possible; the implemented frontend debounces refresh requests by 200 ms.
 
 ### Verification and Trade-offs
 
@@ -380,7 +380,7 @@ The notification is an invalidation signal, not the authoritative leaderboard. C
 - Phase 5 regression suite: 85 passed, 1 warning in 2.99 seconds. Phase 6 contained 112 passing tests; Phase 7 contains 138.
 - SQLite tests do not establish PostgreSQL row-lock behavior under concurrent prediction stress; that stress test remains pending.
 - The leaderboard is computed on demand rather than cached; this simplifies consistency but may require caching or incremental aggregation at larger scale.
-- The single-instance WebSocket manager and simulator remain deployment constraints. Production latency and multi-instance coordination are unverified.
+- The single-instance WebSocket manager and simulator remain deployment constraints. Absolute production latency is not conclusively verified; multi-instance coordination is not implemented.
 
 
 ## Fan Chat and AI Moderation Architecture
@@ -475,7 +475,7 @@ Approved chat messages use the existing connection manager and per-client queues
 | leaderboard | Ranking refresh notification | REST leaderboard refresh |
 | chat | Approved persisted message | REST chat history |
 
-Chat and leaderboard events do not advance ball sequence numbers and are not independently replayed by the WebSocket server. The planned frontend should deduplicate chat messages by ID and reconcile recent history after reconnecting. Concurrent submissions can commit or broadcast out of ID order, so a high-water ID alone is not a strict lossless chat recovery guarantee.
+Chat and leaderboard events do not advance ball sequence numbers and are not independently replayed by the WebSocket server. The implemented frontend deduplicates chat messages by ID and reconciles recent history after reconnecting. Concurrent submissions can commit or broadcast out of ID order, so a high-water ID alone is not a strict lossless chat recovery guarantee.
 
 ### Verification
 
@@ -492,7 +492,7 @@ Chat and leaderboard events do not advance ball sequence numbers and are not ind
 - Fail-closed moderation prioritizes safety over chat availability when the provider fails or quota is exhausted.
 - Chat history is public by design and exposes sender names and approved messages, not emails or password hashes.
 - Chat history is bounded per request, but storage retention and strict concurrent chat recovery are not yet implemented.
-- The chat frontend and deployed integration tests remain pending.
+- The chat frontend and deployed manual integration tests passed. Chat history persists across simulation cycles because the room is keyed by match ID, not cycle ID.
 - At 100,000 fans, the single-process connection manager, per-client queues, database load and provider quotas would require redesign. Shared event distribution, coordinated simulation, distributed rate limiting, bounded history and load testing are future work, not implemented features.
 
 ## AI Commentary and Grounded Match Q&A
@@ -547,3 +547,74 @@ flowchart TD
 ```
 
 No additional tables or migrations were needed. Commentary uses the existing `balls.commentary` field; questions and answers are not persisted. The shared Gemini client is used for moderation, startup phrase selection and Q&A. At larger scale, distributed rate limiting, provider quota budgeting, consistent read snapshots and coordinated cache initialization would be needed. These are future improvements, not implemented capabilities.
+
+
+## Production Deployment Architecture
+
+Public application: https://krikbuzz-live-le7h.onrender.com/
+
+```mermaid
+flowchart TD
+    U[Browser - React dashboard] <-->|HTTPS and WSS| R[Render free Docker web service]
+    subgraph S[Single application worker]
+        R --> F[FastAPI static frontend and REST routes]
+        R --> W[WebSocket connection manager]
+        F --> D[Delivery and prediction services]
+        T[Automatic simulator] --> D
+        D --> W
+        F --> A[Moderation and grounded Q&A]
+    end
+    D <-->|SQLAlchemy session pooler| P[(Supabase PostgreSQL)]
+    F <--> P
+    A <--> P
+    A <-->|AI requests| G[Gemini API]
+```
+
+The root Dockerfile uses a Node 24 build stage (`npm ci`, `npm run build`) and a Python 3.13 runtime stage. The compiled frontend is copied into `/app/frontend/dist`; FastAPI mounts it at `/` after registering API and WebSocket routes. Same-origin HTTP and WebSocket URLs avoid separate frontend hosting and cross-origin configuration. The container applies Alembic migrations before starting Uvicorn on the Render-provided `PORT` with one worker. Render uses `/api/health` for health checks. Secrets are injected as environment variables, not baked into the image; `.dockerignore` excludes local credentials and development artifacts.
+
+The deployed instance is in Singapore, on the free tier (0.1 CPU, 512 MB RAM). The local simulator was stopped before deployment to avoid competing producers against the shared database. Local shutdown required forced termination; committed database records are retained. Free hosting can suspend inactive services, interrupting simulation and causing cold starts. Continuous 24/7 availability through the judging period is not guaranteed. PostgreSQL preserves committed state across restarts. Database storage and AI quotas remain finite; long-duration capacity has not been verified.
+
+## Frontend Architecture
+
+- React, Vite, Tailwind CSS and Lucide React implement the responsive dashboard, with scoreboard, ball feed, authentication, admin controls, predictions, leaderboard, chat and Ask the Match.
+- `services/api.js` centralizes REST requests, bearer tokens, error handling and same-origin WebSocket URL construction (WSS over HTTPS).
+- `useMatch.js` loads a match snapshot and recent history, connects from the snapshot sequence, deduplicates events, detects gaps and reconnects with exponential backoff. It keeps a bounded 50-ball display buffer and refreshes match state on innings/cycle transitions.
+- `useAuth.js` restores the JWT from localStorage and validates it through `/api/auth/me`. This simplifies persistence but creates token theft risk if XSS is introduced. Server authorization remains authoritative.
+- Prediction UI derives the upcoming over from match state and recent balls; the backend enforces deadlines and uniqueness. Leaderboard refresh notifications trigger debounced REST retrieval, including after reconnection.
+- Chat merges REST history, successful submissions and WebSocket events by message ID, retaining up to 100 messages in the frontend. Chat persists across cycles; cycle-specific rooms are a possible future schema change.
+- Ask the Match retains up to ten exchanges in temporary frontend state scoped to the user and match. Answers are snapshots, not continuously updated facts.
+- Loading, empty and error states are provided. Ten responsive checks across 320, 375, 430, 768 and 1440 pixel viewports and eight basic accessibility checks passed. Full WCAG and screen-reader audits were not performed.
+
+## Final Verification (27 December 2026)
+
+| Check | Result |
+|---|---|
+| Automated backend regression after deployment configuration | 138/138 passed, 5.31 s |
+| Frontend lint and production build | Passed |
+| Local same-origin production serving | 10/10 manual checks |
+| Public smoke tests | 7/7 passed |
+| Production feature integration | 18/18 passed |
+| Additional production moderation cases | 3/3 blocked as expected |
+| Production concurrent WebSocket clients | 50/50 connected |
+| Production event receptions | 500/500, ordered |
+| Missing / duplicate / out-of-order events | 0 / 0 / 0 |
+| Mean / P95 / maximum reception spread | 23.19 / 30.57 / 30.57 ms |
+| Reception spreads within one second | 10/10 |
+| Mean / maximum observed delivery interval | 2.49 / 2.69 s |
+| Estimated mean / P95 / maximum end-to-end latency | 948.54 / 1073.93 / 1079.81 ms |
+| Production test duration | 31.04 s |
+
+`backend/verify_production_load.py` connects 50 clients from one laptop to the deployed HTTPS/WSS endpoints and validates ten consecutive deliveries per client (sequences 5858–5867). Reception spread uses the local monotonic clock and measures the difference between first and last application-level receipt for a delivery. It does not measure absolute server-to-client latency. End-to-end estimates use separate server and laptop clocks without independent synchronization; the estimated maximum exceeds one second. The absolute one-second production requirement is therefore not conclusively verified. The earlier shared-clock local test received 500/500 events within one second. These short tests do not establish sustained performance or geographic scalability.
+
+## Scaling Strategy: 100,000 Fans (Proposed, Not Implemented)
+
+At 100,000 clients and a 2.5-second delivery interval, the system would need to fan out roughly 40,000 ball-event receptions per second, excluding chat and leaderboard traffic. A single free instance and process-local queues cannot be assumed to support this load.
+
+1. Separate simulation from WebSocket gateways and coordinate a single authoritative producer with a distributed lease or equivalent fencing mechanism.
+2. Publish committed events through a durable outbox and shared event distribution layer (for example Redis Streams or Pub/Sub with database-backed replay). Preserve sequence ordering and idempotency; Pub/Sub alone does not guarantee durable delivery.
+3. Horizontally scale WebSocket gateways behind a load balancer; retain bounded queues, backpressure, reconnect jitter and sequence-based recovery.
+4. Cache scoreboard snapshots and leaderboard aggregates, debounce invalidations, and partition or archive historical records while preserving the required replay contract. Monitor database storage, query latency and connection limits.
+5. Use distributed rate limiting and provider quota budgets for moderation and Q&A. Keep authoritative scoring deterministic and isolate external AI calls from the delivery pipeline.
+6. Measure end-to-end latency with synchronized clocks, test distributed clients and sustained traffic, and monitor resource utilization, reconnect rates and delivery gaps.
+
+Redis multi-instance broadcasting, innings summaries, push notifications, offline PWA scorecards and voice Q&A are not implemented. Fresh per-ball LLM inference remains a partial requirement; the current validated phrase cache is a deliberate quota and latency trade-off.

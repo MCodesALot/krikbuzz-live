@@ -2,6 +2,15 @@
 
 A mobile-first, real-time, AI-powered cricket match centre built for the India AI Open challenge.
 
+## Live Demo
+
+- **Application:** https://krikbuzz-live-le7h.onrender.com/
+- **Health:** https://krikbuzz-live-le7h.onrender.com/api/health
+- **API documentation:** https://krikbuzz-live-le7h.onrender.com/docs
+- **Demo fan:** `fan@example.com` / `DemoPassword123!` (disposable shared account)
+
+Deployed on Render's free Docker web service in Singapore with Supabase PostgreSQL. The service may sleep when idle; allow time for a cold start. The simulator runs while the service is active, not during suspension. Continuous 24/7 availability through 31 January is not guaranteed by this hosting tier.
+
 ## Technology Stack
 
 - **Frontend:** React, Vite, Tailwind CSS, Lucide React
@@ -96,6 +105,21 @@ Frontend: http://localhost:5173
 
 The frontend provides the complete live match dashboard: scoreboard, ball-by-ball feed, authentication, admin controls, predictions, leaderboard, moderated fan chat and Ask the Match. Vite proxies API and WebSocket requests to the local backend.
 
+## Production Deployment
+
+The root `Dockerfile` builds the React frontend using Node 24 and serves its compiled assets from FastAPI in a Python 3.13 image. API routes and WebSockets share the frontend origin; HTTPS/WSS are provided by Render. The container runs Alembic migrations before starting one Uvicorn worker on the platform-provided `PORT` (8000 fallback).
+
+Render configuration: Docker runtime, `main` branch, repository root as build context, `./Dockerfile`, free instance, Singapore region, health check `/api/health`. Supply the eight settings from `.env.example` through the hosting environment, not through committed secrets. No custom start command is required. Public-repository deployment is manually redeployed when application changes need to go live.
+
+To build and run locally with Docker installed, from the repository root:
+
+```cmd
+docker build -t krikbuzz-live .
+docker run --rm --env-file .env -p 8000:8000 krikbuzz-live
+```
+
+Use a separate development database when running a local simulator while production is active. Do not run two simulators against the same demo match. The Docker build was verified on Render, not locally. The `.dockerignore` excludes local secrets, dependencies and generated artifacts.
+
 ## API Endpoints
 
 ### Implemented Endpoints
@@ -145,7 +169,7 @@ Administrative operations are protected through server-side role-based authoriza
 
 ## Demo Fan Account
 
-The development database has a test fan account for local verification:
+The deployed database has a disposable test fan account, verified during production testing:
 
 - Email: `fan@example.com`
 - Password: `DemoPassword123!`
@@ -277,7 +301,7 @@ Interval measurements were collected locally across nine consecutive delivery in
 
 During restart verification, the match sequence remained at 849 while the server was stopped and subsequently increased to 1137 after restarting.
 
-Production performance has not yet been verified. Local WebSocket latency results are documented below.
+Production delivery intervals were also measured during the 50-client test: average 2.49 seconds and maximum 2.69 seconds across nine observed intervals. These short tests do not establish uninterrupted operation.
 
 ## Predictions and Leaderboard
 
@@ -310,6 +334,8 @@ Live PostgreSQL submission, settlement, adjacent-bucket scoring (3 points), lead
 - Approved messages are persisted in PostgreSQL before broadcasting to connected clients.
 - Blocking moderation runs in a worker thread, and the database transaction is released before the external AI request.
 - Moderation fails closed: provider failures or invalid responses do not publish messages.
+
+Chat history is scoped to the permanent match ID, not `cycle_id`. Approved messages remain visible across simulation cycles, including approved test messages. Cycle-specific chat rooms are a future improvement.
 
 ### Chat API
 
@@ -406,6 +432,34 @@ A controlled local test used 50 simultaneous WebSocket clients and 10 consecutiv
 
 Latency was measured from the start of delivery generation after acquiring the delivery lock to client reception, including database persistence, serialization and broadcasting. An initial test using the database clock produced invalid negative latency samples; the corrected test uses the same machine clock for the backend and clients. These are local results with a remote PostgreSQL database, not production performance guarantees.
 
+### Production Performance Test Results
+
+On 27 December 2026, `verify_production_load.py` connected 50 simultaneous WSS clients from one laptop to the public Render deployment and verified ten consecutive deliveries per client (sequences 5858–5867).
+
+| Metric | Observed result |
+|---|---:|
+| Connected clients | 50/50 |
+| Event receptions | 500/500 |
+| Delivery success | 100% |
+| Missing / duplicate / out-of-order deliveries | 0 / 0 / 0 |
+| Average reception spread | 23.19 ms |
+| P95 / maximum reception spread | 30.57 / 30.57 ms |
+| Reception spreads within one second | 10/10 |
+| Average / maximum observed delivery interval | 2.49 / 2.69 s |
+| Estimated average end-to-end latency | 948.54 ms |
+| Estimated P95 end-to-end latency | 1073.93 ms |
+| Estimated maximum end-to-end latency | 1079.81 ms |
+| Negative estimated latency samples | 0 |
+| Total test duration | 31.04 s |
+
+Reception spread is the difference between earliest and latest application-level receipt timestamps for a delivery on the test laptop. It is not absolute server-to-client latency. End-to-end estimates compare server and client wall clocks without independent synchronization; some estimates exceed one second. The absolute one-second production requirement is therefore not conclusively verified. The test is short and uses one client location, not a distributed or sustained capacity test.
+
+Reproduce from the backend directory with the virtual environment active, without starting a local server:
+
+```cmd
+python verify_production_load.py
+```
+
 ### Reconnection Test Results
 
 | Metric | Observed result |
@@ -486,7 +540,7 @@ npm run build
 Latest test execution:
 
 ```text
-138 passed in 5.09s
+138 passed in 5.31s
 ```
 
 ### Manual Integration Verification
@@ -537,6 +591,16 @@ The earlier Starlette TestClient deprecation warning related to `httpx` did not 
 - Ask the Match: six manual integration tests passed, including grounded answers, unsupported questions, rate limiting, one prompt injection scenario and user-specific history isolation.
 - Responsive dashboard: ten checks passed across five viewport widths.
 - Basic accessibility: eight manual checks passed.
+
+## Production Integration Verification
+
+Manual verification on 27 December 2026:
+
+- Seven public smoke checks passed: incognito dashboard, health, Swagger, scoreboard, ball feed, WebSocket connection and refresh.
+- Eighteen feature checks passed: authentication (4), predictions and leaderboard (4), fan chat (4), grounded Q&A (3), admin simulation and reconnection (3).
+- Three additional moderation cases (targeted insult, threat and abusive prompt injection) were blocked. A borderline dismissive message was allowed; moderation is probabilistic.
+- Ten local same-origin production-serving checks passed before deployment; the subsequent cloud Docker build and deployment succeeded.
+- Production load test: 50 clients, 500/500 ordered receptions, no missing or duplicate events.
 
 ## Feature Status
 
@@ -602,8 +666,11 @@ The earlier Starlette TestClient deprecation warning related to `httpx` did not 
 - [x] Loading, empty and error states across match features
 - [x] Basic manual accessibility verification
 - [x] Local WebSocket load testing
-- [ ] Deployed WebSocket load testing
-- [ ] Production deployment
+- [x] Deployed WebSocket load testing (absolute one-second latency not conclusively verified)
+- [x] Production deployment (free tier; availability limitations)
+- [ ] Multi-instance Redis coordination (G1)
+- [ ] AI innings summary with three highlights (G2)
+- [ ] Push wicket notifications, offline PWA and voice Q&A (bonus features)
 
 ## Security Practices
 
@@ -638,14 +705,17 @@ The earlier Starlette TestClient deprecation warning related to `httpx` did not 
 - The simulator currently assumes a single application worker. Multi-instance coordination is not yet implemented.
 - Ball history retrieval returns all deliveries after the requested sequence number. Large historical responses may become expensive as the database grows.
 - Live WebSocket events include `generated_at` timing metadata; historical events do not.
-- Production scalability and deployed delivery latency have not yet been verified. Local latency measurements use a shared backend/client clock and exclude time waiting for the delivery lock.
+- Production testing verified 50 clients for ten deliveries; sustained scalability and absolute one-second production latency remain unverified. Local latency measurements use a shared backend/client clock and exclude time waiting for the delivery lock.
 - Concurrent prediction submission has not been stress-tested against PostgreSQL.
 - Leaderboard notifications are not replayed; clients must refresh rankings after reconnection.
 - Chat rate limiting is in-memory, assumes a single backend instance and resets on restart.
 - Gemini availability and API quotas affect chat availability. Moderation is probabilistic; four live cases do not establish comprehensive abuse or prompt injection protection.
 - Chat events are not replayed over WebSockets; clients must reconcile REST history. Concurrent submissions may arrive out of order, and ID-based incremental recovery alone may miss late-committed messages.
 - Commentary uses cached AI-selected phrases rather than fresh per-ball inference. Q&A supports fixed intents; misclassification, provider outages and shared quotas remain risks.
-- The frontend match dashboard is implemented and locally verified. Production deployment remains pending.
+- Render free hosting may suspend the service during inactivity; cold starts and simulator pauses are expected. Continuous availability through 31 January is not guaranteed.
+- Persistent ball history grows continuously while the simulator runs. At 2.5 seconds per delivery, uninterrupted operation would produce about 34,560 balls per day; free database capacity and retention need monitoring. No history pruning is implemented.
+- Chat history spans match cycles. Cycle-specific rooms are not implemented.
+- Redis multi-instance coordination, AI innings summaries and optional push/PWA/voice features are not implemented.
 
 ## AI Usage
 
@@ -659,7 +729,7 @@ Gemini is used for contextual chat moderation. Authentication, rate limiting, pe
 
 Gemini selects allowlisted commentary phrases at startup and classifies Q&A intents. Deterministic rendering and controlled queries supply the facts. See the AI Commentary and Grounded Match Q&A section for the benchmark and limitations.
 
-Detailed AI contributions and verification activities are documented in the AI Usage Log.
+Detailed AI contributions and verification activities are documented in the AI Usage Log. Production testing distinguishes reception spread from clock-dependent latency; the free-tier deployment and persistent chat design were retained to avoid unnecessary risk and cost.
 
 ## Documentation
 
@@ -685,4 +755,4 @@ Validated on 27 December 2026.
 
 Responsive layout verified at viewport widths of 320, 375, 430, 768 and 1440 pixels. Accessibility checks include keyboard navigation, focus visibility, modal interaction and 200% browser zoom.
 
-These results represent local validation. Production deployment and production load testing are separate verification stages and remain pending.
+These results represent local validation. A subsequent regression run after adding static frontend serving passed all 138 tests in 5.31 seconds. Separate production verification is documented above.
