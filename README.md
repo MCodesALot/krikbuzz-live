@@ -94,7 +94,7 @@ npm run dev
 
 Frontend: http://localhost:5173
 
-The frontend currently provides the application foundation and backend connectivity verification. The complete match dashboard will be implemented in a later phase.
+The frontend provides the complete live match dashboard: scoreboard, ball-by-ball feed, authentication, admin controls, predictions, leaderboard, moderated fan chat and Ask the Match. Vite proxies API and WebSocket requests to the local backend.
 
 ## API Endpoints
 
@@ -136,8 +136,8 @@ Passwords are securely hashed using Argon2 before being stored in the database. 
 
 | Role | Permissions |
 |---|---|
-| Fan | Standard authenticated user access |
-| Admin | Standard access and permission to manually simulate deliveries |
+| Fan | Standard authenticated user access, including predictions |
+| Admin | Chat, Q&A and manual delivery simulation; cannot submit fan predictions |
 
 All publicly registered users receive the fan role by default. Users cannot assign themselves administrator privileges during registration.
 
@@ -299,7 +299,7 @@ The innings and over must match the currently open prediction window; the values
 
 Retrieve rankings using `GET /api/matches/demo/leaderboard`. WebSocket events of type `leaderboard` notify clients to refresh rankings. These notifications do not advance ball sequence numbers and are not replayed; clients should fetch rankings again after reconnecting.
 
-Live PostgreSQL submission, settlement, adjacent-bucket scoring (3 points), leaderboard retrieval and mixed-event broadcasting have been verified. The prediction and leaderboard frontend remains pending.
+Live PostgreSQL submission, settlement, adjacent-bucket scoring (3 points), leaderboard retrieval and mixed-event broadcasting have been verified. The prediction and leaderboard frontend has passed manual integration testing, including two-browser ranking updates.
 
 ## Fan Chat and AI Moderation
 
@@ -454,11 +454,12 @@ The continuous simulator is disabled during automated API testing to ensure pred
 
 PostgreSQL delivery concurrency and persistence are verified separately through manual integration tests. Concurrent prediction submission stress testing remains pending.
 
-### Frontend Build
+### Frontend Lint and Build
 
 From the frontend folder:
 
 ```cmd
+npm run lint
 npm run build
 ```
 
@@ -485,7 +486,7 @@ npm run build
 Latest test execution:
 
 ```text
-138 passed in 4.48s
+138 passed in 5.09s
 ```
 
 ### Manual Integration Verification
@@ -527,6 +528,16 @@ Latest test execution:
 
 The earlier Starlette TestClient deprecation warning related to `httpx` did not appear in the latest 138-test run. Automated moderation tests use mocked responses; live provider behavior is verified separately.
 
+## Frontend Integration Verification
+
+- Live scoreboard, ball feed and forced WebSocket reconnection with missed-delivery recovery: passed.
+- Authentication and admin controls: six manual integration tests passed.
+- Predictions and leaderboard: six manual integration tests passed, including duplicate handling and two-browser ranking updates.
+- Fan chat: six manual integration tests passed, including moderation, rate limiting and recent-history recovery.
+- Ask the Match: six manual integration tests passed, including grounded answers, unsupported questions, rate limiting, one prompt injection scenario and user-specific history isolation.
+- Responsive dashboard: ten checks passed across five viewport widths.
+- Basic accessibility: eight manual checks passed.
+
 ## Feature Status
 
 ### Foundation
@@ -548,7 +559,7 @@ The earlier Starlette TestClient deprecation warning related to `httpx` did not 
 - [x] JWT bearer authentication
 - [x] Fan and admin authorization
 - [x] Automated authentication tests
-- [ ] Frontend authentication interface
+- [x] Frontend authentication interface
 
 ### Cricket and Real-Time Features
 
@@ -565,17 +576,17 @@ The earlier Starlette TestClient deprecation warning related to `httpx` did not 
 - [x] Sequence-based ball history API
 - [x] Admin-only simulation endpoint
 - [x] Automated cricket engine and match API tests
-- [ ] Live scoreboard frontend
+- [x] Live scoreboard frontend
 - [x] WebSocket broadcasting
 - [x] WebSocket reconnection and missed-event replay
 - [x] Predictions and leaderboard backend
 - [x] Prediction deadline enforcement and automatic settlement
 - [x] Real-time leaderboard refresh notifications
-- [ ] Predictions and leaderboard frontend
+- [x] Predictions and leaderboard frontend
 - [x] Moderated fan chat backend
 - [x] Persistent chat history and WebSocket broadcasting
 - [x] Chat rate limiting and automated tests
-- [ ] Fan chat frontend
+- [x] Fan chat frontend
 
 ### AI Features
 
@@ -583,13 +594,13 @@ The earlier Starlette TestClient deprecation warning related to `httpx` did not 
 - [ ] Fresh LLM inference for every ball (partial requirement)
 - [x] AI-powered chat moderation
 - [x] Grounded match Q&A backend
-- [ ] Ask the Match frontend
+- [x] Ask the Match frontend
 
 ### User Interface and Deployment
 
-- [ ] Responsive match dashboard
-- [ ] Loading, empty and error states across match features
-- [ ] Accessibility verification
+- [x] Responsive match dashboard
+- [x] Loading, empty and error states across match features
+- [x] Basic manual accessibility verification
 - [x] Local WebSocket load testing
 - [ ] Deployed WebSocket load testing
 - [ ] Production deployment
@@ -617,6 +628,11 @@ The earlier Starlette TestClient deprecation warning related to `httpx` did not 
 
 ## Current Limitations
 
+- Frontend JWTs are stored in localStorage, which is vulnerable to token theft if an XSS flaw is introduced.
+- Frontend chat recovery is bounded to the latest 100 messages. Q&A history is temporary, limited to ten exchanges and filtered by user.
+- Accessibility verification is manual and basic; full screen-reader and WCAG compliance audits have not been performed.
+- Q&A answers are snapshots, not continuously updated statistics.
+
 - The simulator uses simplified T20 cricket rules.
 - Only the continuously running demo match is automatically initialized.
 - The simulator currently assumes a single application worker. Multi-instance coordination is not yet implemented.
@@ -629,7 +645,7 @@ The earlier Starlette TestClient deprecation warning related to `httpx` did not 
 - Gemini availability and API quotas affect chat availability. Moderation is probabilistic; four live cases do not establish comprehensive abuse or prompt injection protection.
 - Chat events are not replayed over WebSockets; clients must reconcile REST history. Concurrent submissions may arrive out of order, and ID-based incremental recovery alone may miss late-committed messages.
 - Commentary uses cached AI-selected phrases rather than fresh per-ball inference. Q&A supports fixed intents; misclassification, provider outages and shared quotas remain risks.
-- The complete frontend match dashboard and production deployment are pending.
+- The frontend match dashboard is implemented and locally verified. Production deployment remains pending.
 
 ## AI Usage
 
@@ -649,3 +665,24 @@ Detailed AI contributions and verification activities are documented in the AI U
 
 - [System Architecture](ARCHITECTURE.md)
 - [AI Usage Log](AI_USAGE.md)
+
+## Final Local Validation
+
+Validated on 27 December 2026.
+
+| Check | Result |
+|---|---|
+| Backend automated tests | 138/138 passed |
+| Backend test execution time | 5.09 seconds |
+| Frontend ESLint | Passed; no reported errors or warnings |
+| Frontend production build | Passed |
+| Production build time | 1.76 seconds |
+| Mobile responsiveness | 10/10 checks passed |
+| Basic accessibility | 8/8 checks passed |
+| Earlier local WebSocket load test | 50 concurrent clients |
+| WebSocket deliveries received | 500/500 |
+| Local WebSocket maximum latency | 405.39 ms |
+
+Responsive layout verified at viewport widths of 320, 375, 430, 768 and 1440 pixels. Accessibility checks include keyboard navigation, focus visibility, modal interaction and 200% browser zoom.
+
+These results represent local validation. Production deployment and production load testing are separate verification stages and remain pending.
